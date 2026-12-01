@@ -77,6 +77,27 @@ export async function getCurrentUser(): Promise<User> {
   return response.data;
 }
 
+type PasswordCredentialCtor = new (data: {
+  id: string;
+  password: string;
+  name?: string;
+}) => Credential;
+
+/** Pede ao Chrome para gravar a senha deste endereço. O login em si não depende disso. */
+export function offerToSavePassword(username: string, password: string): void {
+  const id = username.trim();
+  if (!id || !password) return;
+  if (typeof window === "undefined" || !window.isSecureContext) return;
+  const Ctor = (window as Window & { PasswordCredential?: PasswordCredentialCtor }).PasswordCredential;
+  if (!Ctor || !navigator.credentials?.store) return;
+  try {
+    const credential = new Ctor({ id, password, name: id });
+    void navigator.credentials.store(credential).catch(() => undefined);
+  } catch {
+    // O navegador recusou a gravação. A sessão já foi aceita.
+  }
+}
+
 function extractErrorMessage(err: unknown): string {
   if (err && typeof err === "object" && "response" in err) {
     const axiosErr = err as { response?: { data?: { detail?: unknown } }; message?: string };

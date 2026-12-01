@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { firstAccess } from "@/services/auth";
+import { firstAccess, offerToSavePassword } from "@/services/auth";
 import BrandIdentity from "@/components/brand/BrandIdentity";
 
 export default function FirstAccess() {
@@ -30,6 +30,7 @@ export default function FirstAccess() {
         password_confirm: passwordConfirm,
       });
       setSuccess("Senha criada com sucesso! Redirecionando para o login...");
+      offerToSavePassword(username.trim(), password);
       setTimeout(() => navigate("/login"), 2000);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Não foi possível criar a senha.");

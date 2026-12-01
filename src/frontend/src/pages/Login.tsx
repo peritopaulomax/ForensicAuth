@@ -1,14 +1,12 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuthStore } from "@/store/authStore";
-import { login } from "@/services/auth";
+import { login, offerToSavePassword } from "@/services/auth";
 import BrandIdentity from "@/components/brand/BrandIdentity";
 
 export default function Login() {
   const navigate = useNavigate();
   const { setAuth } = useAuthStore();
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -17,14 +15,15 @@ export default function Login() {
     setError("");
     setLoading(true);
     const data = new FormData(e.currentTarget);
-    const submittedUsername = String(data.get("username") ?? username).trim();
-    const submittedPassword = String(data.get("password") ?? password);
+    const submittedUsername = String(data.get("username") ?? "").trim();
+    const submittedPassword = String(data.get("password") ?? "");
     try {
       const { tokens, user } = await login({
         username: submittedUsername,
         password: submittedPassword,
       });
       setAuth(tokens.access_token, tokens.refresh_token, user);
+      offerToSavePassword(submittedUsername, submittedPassword);
       navigate("/");
     } catch (err: any) {
       setError(err.message || "Credenciais inválidas");
@@ -37,18 +36,17 @@ export default function Login() {
     <div className="login-page">
       <div className="login-card login-card--branded">
         <BrandIdentity variant="hero" />
-        <form onSubmit={handleSubmit}>
+        <form method="post" action="/login" autoComplete="on" onSubmit={handleSubmit}>
           <div className="form-group">
             <label htmlFor="username">Usuário</label>
             <input
               id="username"
               name="username"
               type="text"
-              autoComplete="username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              autoComplete="section-forensicauth username"
+              autoCapitalize="none"
+              spellCheck={false}
               required
-              autoFocus
             />
           </div>
           <div className="form-group">
@@ -57,9 +55,7 @@ export default function Login() {
               id="password"
               name="password"
               type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="section-forensicauth current-password"
               required
             />
           </div>
