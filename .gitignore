@@ -238,3 +238,8 @@ vendor/MIML/
 protocolo_unificado.csv
 protocolo_unificado.csv.bak*
 protocolo_unificado*.csv
+
+# Configuracao local do servidor de producao (contem senhas)
+.env.production
+docker-compose.override.yml
+run/
