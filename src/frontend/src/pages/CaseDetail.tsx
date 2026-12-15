@@ -22,9 +22,11 @@ import {
   listCaseDerivatives,
   listCaseReferences,
   listCaseAudioMetadata,
+  summarizeCaseReferences,
   uploadEvidence,
   updateEvidenceGroupLabel,
   bulkUpdateEvidenceGroupLabel,
+  type CaseReferencesResponse,
 } from "@/services/evidence";
 import CaseAnalysisPanels from "@/components/CaseAnalysisPanels";
 import CustodyPanel from "@/components/CustodyPanel";
@@ -143,6 +145,13 @@ export default function CaseDetail() {
     [evidences]
   );
 
+  const applyReferencesSummary = useCallback((refs: CaseReferencesResponse) => {
+    const { total, globalByType } = summarizeCaseReferences(refs);
+    setReferencesCount(total);
+    setAnalysisGlobalRefCounts(globalByType);
+    setAnalysisGlobalRefTypes(Object.keys(globalByType));
+  }, []);
+
   useEffect(() => {
     const tab = searchParams.get("tab");
     if (
@@ -191,20 +200,7 @@ export default function CaseDetail() {
         setAnalysisDerivativeCounts(derCounts);
         setAnalysisDerivativeTypes(Object.keys(derCounts));
       }
-      {
-        const refCounts: Partial<Record<string, number>> = {};
-        for (const g of refs.global_groups ?? []) {
-          const t = g.reference_type;
-          if (!t) continue;
-          refCounts[t] = (refCounts[t] ?? 0) + (g.files?.length ?? 0);
-        }
-        setAnalysisGlobalRefCounts(refCounts);
-        setAnalysisGlobalRefTypes(Object.keys(refCounts));
-      }
-      setReferencesCount(
-        (refs.groups ?? []).reduce((n, g) => n + (g.files?.length ?? 0), 0) +
-          (refs.global_groups ?? []).reduce((n, g) => n + (g.files?.length ?? 0), 0),
-      );
+      applyReferencesSummary(refs);
       if (c.storage_mode === "peritus") {
         listPeritusFiles(caseId)
           .then((listing) => {
@@ -236,7 +232,7 @@ export default function CaseDetail() {
     } finally {
       setLoading(false);
     }
-  }, [caseId]);
+  }, [caseId, applyReferencesSummary]);
 
   function switchTab(tab: "evidencias" | "peritus_arquivos" | "analises" | "derivados" | "custodia") {
     setActiveTab(tab);
@@ -269,19 +265,7 @@ export default function CaseDetail() {
           }
           setAnalysisDerivativeCounts(derCounts);
           setAnalysisDerivativeTypes(Object.keys(derCounts));
-
-          const refCounts: Partial<Record<string, number>> = {};
-          for (const g of refs.global_groups ?? []) {
-            const t = g.reference_type;
-            if (!t) continue;
-            refCounts[t] = (refCounts[t] ?? 0) + (g.files?.length ?? 0);
-          }
-          setAnalysisGlobalRefCounts(refCounts);
-          setAnalysisGlobalRefTypes(Object.keys(refCounts));
-          setReferencesCount(
-            (refs.groups ?? []).reduce((n, g) => n + (g.files?.length ?? 0), 0) +
-              (refs.global_groups ?? []).reduce((n, g) => n + (g.files?.length ?? 0), 0),
-          );
+          applyReferencesSummary(refs);
         },
       );
     }
@@ -999,7 +983,11 @@ export default function CaseDetail() {
       </div>
 
       {evidenceSubview === "referencias" ? (
-        <CaseReferencesPanel caseId={caseId!} refreshKey={referencesRefreshKey} />
+        <CaseReferencesPanel
+          caseId={caseId!}
+          refreshKey={referencesRefreshKey}
+          onReferencesChanged={applyReferencesSummary}
+        />
       ) : (
         <>
       <div style={{ marginBottom: "1.5rem" }}>

@@ -9,6 +9,7 @@ import {
   downloadEvidenceFile,
   listCaseReferences,
   uploadGlobalReference,
+  type CaseReferencesResponse,
   type GlobalReferenceGroup,
   type ReferenceGroup,
 } from "@/services/evidence";
@@ -27,6 +28,8 @@ function formatBytes(bytes: number): string {
 interface Props {
   caseId: string;
   refreshKey?: number;
+  /** Notifica o pai após load/upload/delete para sincronizar badges. */
+  onReferencesChanged?: (refs: CaseReferencesResponse) => void;
 }
 
 function ReferenceFileActions({
@@ -217,7 +220,11 @@ function ReferenceGroupList({
   );
 }
 
-export default function CaseReferencesPanel({ caseId, refreshKey = 0 }: Props) {
+export default function CaseReferencesPanel({
+  caseId,
+  refreshKey = 0,
+  onReferencesChanged,
+}: Props) {
   const [pluginGroups, setPluginGroups] = useState<ReferenceGroup[]>([]);
   const [globalGroups, setGlobalGroups] = useState<GlobalReferenceGroup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -240,13 +247,16 @@ export default function CaseReferencesPanel({ caseId, refreshKey = 0 }: Props) {
       const data = await listCaseReferences(caseId);
       setPluginGroups(data.groups);
       setGlobalGroups(data.global_groups);
+      onReferencesChanged?.(data);
     } catch {
+      const empty: CaseReferencesResponse = { groups: [], global_groups: [] };
       setPluginGroups([]);
       setGlobalGroups([]);
+      onReferencesChanged?.(empty);
     } finally {
       setLoading(false);
     }
-  }, [caseId]);
+  }, [caseId, onReferencesChanged]);
 
   useEffect(() => {
     load();
@@ -307,10 +317,13 @@ export default function CaseReferencesPanel({ caseId, refreshKey = 0 }: Props) {
       groups
         .map((g) => ({ ...g, files: g.files.filter((f) => !removed.has(f.id)) }))
         .filter((g) => g.files.length > 0);
-    setPluginGroups((prev) => prune(prev));
-    setGlobalGroups((prev) => prune(prev));
+    const nextPlugin = prune(pluginGroups);
+    const nextGlobal = prune(globalGroups);
+    setPluginGroups(nextPlugin);
+    setGlobalGroups(nextGlobal);
     setGlobalSelectedIds((prev) => new Set([...prev].filter((id) => !removed.has(id))));
     setPluginSelectedIds((prev) => new Set([...prev].filter((id) => !removed.has(id))));
+    onReferencesChanged?.({ groups: nextPlugin, global_groups: nextGlobal });
   }
 
   async function handleDownloadSelected() {

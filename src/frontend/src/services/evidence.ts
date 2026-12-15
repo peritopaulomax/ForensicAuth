@@ -117,6 +117,23 @@ export interface CaseReferencesResponse {
   global_groups: GlobalReferenceGroup[];
 }
 
+/** Totais para badges: plugin + globais, e globais por tipo de mídia. */
+export function summarizeCaseReferences(refs: CaseReferencesResponse): {
+  total: number;
+  globalByType: Partial<Record<string, number>>;
+} {
+  const globalByType: Partial<Record<string, number>> = {};
+  for (const g of refs.global_groups ?? []) {
+    const t = g.reference_type;
+    if (!t) continue;
+    globalByType[t] = (globalByType[t] ?? 0) + (g.files?.length ?? 0);
+  }
+  const total =
+    (refs.groups ?? []).reduce((n, g) => n + (g.files?.length ?? 0), 0) +
+    (refs.global_groups ?? []).reduce((n, g) => n + (g.files?.length ?? 0), 0);
+  return { total, globalByType };
+}
+
 export async function listCaseReferences(caseId: string): Promise<CaseReferencesResponse> {
   const response = await api.get<CaseReferencesResponse>(`/cases/${caseId}/references`);
   return response.data;
