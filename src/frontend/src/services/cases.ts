@@ -108,7 +108,13 @@ export interface VcpValidationReport {
     exported_at?: string;
     origin?: Record<string, unknown>;
   };
-  files: { ok: boolean; checked: number; missing: unknown[]; hash_mismatch: unknown[] };
+  files: {
+    ok: boolean;
+    checked: number;
+    missing: unknown[];
+    hash_mismatch: unknown[];
+    omitted_deleted?: { evidence_id?: string; filename?: string; sha256?: string }[];
+  };
   chain: { valid: boolean; records_checked: number };
   signatures: { ok: boolean; checked: number; invalid: unknown[] };
   closures: { ok: boolean; invalid: unknown[] };

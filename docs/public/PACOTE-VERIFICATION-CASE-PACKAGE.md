@@ -128,9 +128,10 @@ Array de evidências do caso (inclui referenciadas na cadeia, inclusive soft-del
 | `extra_metadata` | JSON (proveniência, flags, etc.) |
 | `uploaded_by` | UUID usuário |
 | `created_at` | ISO |
+| `deleted_at` / `deleted_by` | Preenchidos quando a evidência foi excluída na origem. A prova é o elo `evidence_deleted` na cadeia; sem esse elo o binário continua obrigatório |
 | `storage_kind` | `upload` ou `derivative` — define pasta destino na importação |
 
-**Importação:** extrai `files/{sha256}` para `UPLOAD_DIR/{case_id}/` ou `DERIVATIVES_DIR/{case_id}/`.
+**Importação:** evidência ativa extrai `files/{sha256}` para `UPLOAD_DIR/{case_id}/` ou `DERIVATIVES_DIR/{case_id}/`. Evidência coberta por `evidence_deleted` é recriada já excluída, sem binário.
 
 ---
 
@@ -217,8 +218,9 @@ Assinaturas adicionais vinculadas a fechamentos (co-assinaturas).
 Conteúdo binário bruto.
 
 - Nome = SHA-256 do conteúdo (64 hex).
-- Validado contra `file_manifest` em `package.json` e contra `evidences[].sha256`.
-- Deduplicação: um hash, um arquivo no ZIP.
+- Validado contra `file_manifest` em `package.json` e contra `evidences[].sha256` das evidências **ativas**.
+- Evidência com elo `evidence_deleted` não entra em `files/`. Um pacote antigo que ainda liste esse hash no manifesto, sem o binário, permanece válido.
+- Deduplicação: um hash, um arquivo no ZIP. Se o mesmo hash ainda pertence a uma evidência ativa, o binário continua obrigatório.
 
 ---
 

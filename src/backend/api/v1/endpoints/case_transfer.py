@@ -109,10 +109,14 @@ async def import_case_vcp(
                     "por completo). Reinicie o backend e tente importar novamente."
                 )
             elif "FOREIGN KEY" in upper or "foreign key" in raw.lower():
+                detail_line = ""
+                marker = raw.upper().find("DETAIL:")
+                if marker >= 0:
+                    detail_line = raw[marker:].splitlines()[0].strip()
+                hint = detail_line or raw.splitlines()[0][:220]
                 msg = (
                     "Conflito ao gravar o pacote (integridade referencial). "
-                    "Referencia quebrada (ex.: job ou usuario ausente). "
-                    "Reinicie o backend e tente novamente."
+                    f"{hint}"
                 )
             else:
                 msg = (

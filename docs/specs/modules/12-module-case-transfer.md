@@ -40,6 +40,7 @@ Arquivo ZIP com versão `vcp_schema_version: "1"`:
 - **RN-XFER-05**: Conflito de `protocol_number` ou `case_id` **ativo** → rejeitar importação (409). Caso **soft-deleted** (tombstone) com mesmo `case_id` → permitir: purge do tombstone com snapshot em `case_imported.replaced_tombstone`, depois ingestão.
 - **RN-XFER-06**: Após importação bem-sucedida, registra `case_imported` na cadeia local (novo elo, usuário importador).
 - **RN-XFER-07**: Não re-assina registros históricos na importação.
+- **RN-XFER-08**: Binário em `files/{sha256}` é obrigatório só para evidência ativa. Evidência com elo `evidence_deleted` na cadeia viaja só como metadado (`deleted_at` / `deleted_by`); a ausência do arquivo não invalida o pacote. Arquivo ausente sem esse elo interrompe a exportação e a importação, nomeando a evidência. O elo da cadeia é a prova; `deleted_at` no JSON sem o elo não dispensa o binário.
 
 ## Validação (dry-run)
 

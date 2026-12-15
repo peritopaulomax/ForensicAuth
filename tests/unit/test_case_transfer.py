@@ -294,3 +294,208 @@ class TestCaseTransfer:
             assert "case/analysis_jobs.json" in names
             jobs = __import__("json").loads(zf.read("case/analysis_jobs.json"))
             assert any(j["id"] == str(job_id) for j in jobs)
+
+    def test_soft_deleted_evidence_omits_bytes_and_legacy_manifest_imports(
+        self, db_session, sample_case, test_user, sample_evidence, tmp_path
+    ):
+        import hashlib
+        import json
+        import zipfile
+
+        from services.evidence_service import EvidenceService
+
+        active = b"active-bytes"
+        sample_evidence.file_path = str(tmp_path / "active.bin")
+        Path(sample_evidence.file_path).write_bytes(active)
+        sample_evidence.sha256 = hashlib.sha256(active).hexdigest()
+
+        deleted_bytes = b"deleted-bytes"
+        deleted_sha = hashlib.sha256(deleted_bytes).hexdigest()
+        deleted_path = tmp_path / "gone.bin"
+        deleted_path.write_bytes(deleted_bytes)
+        deleted = Evidence(
+            id=uuid.uuid4(),
+            case_id=sample_case.id,
+            filename="gone.bin",
+            original_filename="derivado_limpo.png",
+            file_path=str(deleted_path),
+            file_size=len(deleted_bytes),
+            file_type="imagem",
+            mime_type="image/png",
+            sha256=deleted_sha,
+            uploaded_by=test_user.id,
+        )
+        db_session.add(deleted)
+        db_session.commit()
+
+        custody = CustodyService(db_session)
+        for ev in (sample_evidence, deleted):
+            custody.create_record(
+                record_type="evidence_upload",
+                case_id=sample_case.id,
+                evidence_id=ev.id,
+                user_id=test_user.id,
+                sha256_input=ev.sha256,
+                sha256_output=ev.sha256,
+                details={"original_filename": ev.original_filename},
+            )
+        EvidenceService(db_session).delete_evidence(
+            deleted.id, test_user.id, deletion_reason="user_request"
+        )
+        assert not deleted_path.is_file()
+
+        path = tmp_path / "with-deletion.vcp.zip"
+        svc = CaseTransferService(db_session)
+        svc.export_case(sample_case.id, test_user, path)
+
+        with zipfile.ZipFile(path) as zf:
+            names = set(zf.namelist())
+            assert f"files/{sample_evidence.sha256}" in names
+            assert f"files/{deleted_sha}" not in names
+            package = json.loads(zf.read("package.json"))
+            assert deleted_sha not in package["file_manifest"]
+            exported = json.loads(zf.read("case/evidences.json"))
+            gone = next(item for item in exported if item["id"] == str(deleted.id))
+            assert gone["deleted_at"]
+
+        report = svc.validate_package(path, db=None)
+        assert report["valid"] is True, report.get("issues")
+        assert any(
+            item["evidence_id"] == str(deleted.id)
+            for item in report["files"]["omitted_deleted"]
+        )
+
+        legacy = tmp_path / "legacy-manifest.vcp.zip"
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(legacy, "w") as dst:
+            package = json.loads(src.read("package.json"))
+            package["file_manifest"][deleted_sha] = deleted_sha
+            for info in src.infolist():
+                data = src.read(info.filename)
+                if info.filename == "package.json":
+                    data = json.dumps(
+                        package, sort_keys=True, separators=(",", ":")
+                    ).encode()
+                dst.writestr(info.filename, data)
+
+        legacy_report = svc.validate_package(legacy, db=None)
+        assert legacy_report["valid"] is True, legacy_report.get("issues")
+
+        case_id = sample_case.id
+        deleted_id = deleted.id
+        active_id = sample_evidence.id
+        db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
+        db_session.query(Evidence).filter(Evidence.case_id == case_id).delete()
+        db_session.query(Case).filter(Case.id == case_id).delete()
+        db_session.commit()
+
+        result = svc.import_case(legacy, test_user)
+        assert result["chain_valid"] is True
+        restored_deleted = db_session.query(Evidence).filter(Evidence.id == deleted_id).one()
+        assert restored_deleted.deleted_at is not None
+        assert restored_deleted.file_path == ""
+        restored_active = db_session.query(Evidence).filter(Evidence.id == active_id).one()
+        assert restored_active.deleted_at is None
+        assert Path(restored_active.file_path).is_file()
+
+    def test_export_rejects_missing_active_file(
+        self, db_session, sample_case, test_user, sample_evidence, tmp_path
+    ):
+        from fastapi import HTTPException
+
+        sample_evidence.file_path = str(tmp_path / "ausente.bin")
+        sample_evidence.sha256 = "b" * 64
+        db_session.commit()
+
+        svc = CaseTransferService(db_session)
+        try:
+            svc.export_case(sample_case.id, test_user, tmp_path / "nope.vcp.zip")
+            raised = False
+        except HTTPException as exc:
+            raised = True
+            assert exc.status_code == 400
+            assert "foto_original.jpg" in str(exc.detail)
+        assert raised
+
+    def test_validate_names_missing_active_file(
+        self, db_session, sample_case, test_user, sample_evidence, tmp_path
+    ):
+        import hashlib
+        import zipfile
+
+        data = b"must-be-in-the-zip"
+        sample_evidence.file_path = str(tmp_path / "ev.bin")
+        Path(sample_evidence.file_path).write_bytes(data)
+        sample_evidence.sha256 = hashlib.sha256(data).hexdigest()
+        db_session.commit()
+
+        path = tmp_path / "complete.vcp.zip"
+        stripped = tmp_path / "stripped.vcp.zip"
+        svc = CaseTransferService(db_session)
+        svc.export_case(sample_case.id, test_user, path)
+
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(stripped, "w") as dst:
+            for info in src.infolist():
+                if info.filename == f"files/{sample_evidence.sha256}":
+                    continue
+                dst.writestr(info.filename, src.read(info.filename))
+
+        report = svc.validate_package(stripped, db=None)
+        assert report["valid"] is False
+        assert "foto_original.jpg" in " ".join(report["issues"])
+
+    def test_import_closure_after_custody_record(
+        self, db_session, sample_case, test_user, sample_evidence, tmp_path
+    ):
+        import hashlib
+
+        from models.case_closure import CaseClosure
+        from services.case_lifecycle_service import ForensicManifestBuilder
+
+        data = b"closure-roundtrip"
+        sample_evidence.file_path = str(tmp_path / "ev.bin")
+        Path(sample_evidence.file_path).write_bytes(data)
+        sample_evidence.sha256 = hashlib.sha256(data).hexdigest()
+        db_session.commit()
+
+        custody = CustodyService(db_session)
+        record = custody.create_record(
+            record_type="evidence_upload",
+            case_id=sample_case.id,
+            evidence_id=sample_evidence.id,
+            user_id=test_user.id,
+            sha256_input=sample_evidence.sha256,
+            sha256_output=sample_evidence.sha256,
+        )
+        manifest = {"case_id": str(sample_case.id), "note": "fecho"}
+        closure = CaseClosure(
+            id=uuid.uuid4(),
+            case_id=sample_case.id,
+            closure_sequence=1,
+            manifest_json=manifest,
+            manifest_sha256=ForensicManifestBuilder.hash_manifest(manifest),
+            signature_mode="system",
+            system_signature=None,
+            signed_by=test_user.id,
+            custody_record_id=record.id,
+            accepts_additional_signatures="false",
+        )
+        db_session.add(closure)
+        db_session.commit()
+
+        path = tmp_path / "closure.vcp.zip"
+        svc = CaseTransferService(db_session)
+        svc.export_case(sample_case.id, test_user, path)
+
+        case_id = sample_case.id
+        closure_id = closure.id
+        record_id = record.id
+        db_session.query(CaseClosure).filter(CaseClosure.case_id == case_id).delete()
+        db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
+        db_session.query(Evidence).filter(Evidence.case_id == case_id).delete()
+        db_session.query(Case).filter(Case.id == case_id).delete()
+        db_session.commit()
+
+        result = svc.import_case(path, test_user)
+        assert result["chain_valid"] is True
+        restored = db_session.query(CaseClosure).filter(CaseClosure.id == closure_id).one()
+        assert restored.custody_record_id == record_id

@@ -122,9 +122,6 @@ export default function CaseImportVcpModal({
           onProgress: setProgress,
         });
         setReport(result);
-        if (!result.valid) {
-          setLocalError((result.issues || []).join("; ") || "Pacote invalido");
-        }
       } catch (err: unknown) {
         setLocalError(parseApiError(err, "Erro na validacao do pacote"));
       } finally {
@@ -453,6 +450,13 @@ export default function CaseImportVcpModal({
                 Pacote valido — protocolo <strong>{report.package.protocol_number}</strong>,{" "}
                 {report.chain.records_checked} registro(s) na cadeia, {report.files.checked}{" "}
                 arquivo(s) conferido(s).
+                {(report.files.omitted_deleted?.length ?? 0) > 0 && (
+                  <>
+                    <br />
+                    {report.files.omitted_deleted?.length} evidencia(s) excluida(s) na origem, sem
+                    o binario — a exclusao esta na cadeia.
+                  </>
+                )}
                 {report.conflicts?.replaceable_tombstone && (
                   <>
                     <br />

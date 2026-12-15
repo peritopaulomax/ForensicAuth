@@ -56,6 +56,39 @@ def _iso_ts(value: Any) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _naive_utc(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _deletion_by_evidence_id(records: list) -> dict[str, dict[str, Any]]:
+    """Elo evidence_deleted é a prova de que o binário saiu de propósito."""
+    found: dict[str, dict[str, Any]] = {}
+    for rec in records or []:
+        if rec.get("record_type") != "evidence_deleted" or not rec.get("evidence_id"):
+            continue
+        details = rec.get("details") or {}
+        found[str(rec["evidence_id"])] = {
+            "sha256": rec.get("sha256_input") or details.get("sha256"),
+            "deleted_at": rec.get("timestamp"),
+            "deleted_by": rec.get("user_id"),
+        }
+    return found
+
+
+def _file_label(name: str | None, evidence_id: Any, sha: str) -> str:
+    shown = name or "arquivo"
+    short = f"{sha[:12]}…" if sha else "?"
+    return f"{shown} (evidencia {evidence_id}, sha256 {short})"
+
+
 class CaseTransferService:
     """Build, validate and ingest VCP packages."""
 
@@ -113,6 +146,8 @@ class CaseTransferService:
             user_ids.add(r.user_id)
         for e in evidences:
             user_ids.add(e.uploaded_by)
+            if e.deleted_by:
+                user_ids.add(e.deleted_by)
         for cl in closures:
             user_ids.add(cl.signed_by)
 
@@ -150,19 +185,62 @@ class CaseTransferService:
             for u in users
         ]
 
-        file_entries: dict[str, str] = {}
-        tmp_files: list[Path] = []
+        deleted_ids_in_chain = {
+            str(rec.evidence_id)
+            for rec in records
+            if rec.record_type == "evidence_deleted" and rec.evidence_id
+        }
+        unsigned_deletion = [
+            ev
+            for ev in evidences
+            if ev.deleted_at is not None and str(ev.id) not in deleted_ids_in_chain
+        ]
+        if unsigned_deletion:
+            labels = "; ".join(
+                _file_label(ev.original_filename or ev.filename, ev.id, ev.sha256 or "")
+                for ev in unsigned_deletion
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Exportacao interrompida: evidencia marcada como excluida sem elo "
+                    f"evidence_deleted na cadeia: {labels}"
+                ),
+            )
 
-        def register_file(path: Path, sha256: str) -> None:
-            if not sha256 or sha256 in file_entries:
-                return
-            if path.is_file():
-                file_entries[sha256] = _sha256_file(path)
-            else:
-                file_entries[sha256] = sha256
-
+        sha_sources: dict[str, Path] = {}
+        active_without_file: list[Evidence] = []
         for ev in evidences:
-            register_file(Path(ev.file_path), ev.sha256)
+            if ev.deleted_at is not None:
+                continue
+            if not ev.sha256:
+                active_without_file.append(ev)
+                continue
+            path = Path(ev.file_path)
+            if path.is_file():
+                sha_sources.setdefault(ev.sha256, path)
+            else:
+                active_without_file.append(ev)
+        missing_active = [
+            ev
+            for ev in active_without_file
+            if not ev.sha256 or ev.sha256 not in sha_sources
+        ]
+        if missing_active:
+            labels = "; ".join(
+                _file_label(ev.original_filename or ev.filename, ev.id, ev.sha256 or "")
+                for ev in missing_active
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Exportacao interrompida: arquivo ausente no disco para evidencia "
+                    f"ainda ativa: {labels}"
+                ),
+            )
+        file_entries = {
+            sha: _sha256_file(path) for sha, path in sha_sources.items()
+        }
 
         case_payload = {
             "id": str(case.id),
@@ -193,6 +271,8 @@ class CaseTransferService:
                     "extra_metadata": ev.extra_metadata or {},
                     "uploaded_by": str(ev.uploaded_by),
                     "created_at": _iso_ts(ev.created_at),
+                    "deleted_at": _iso_ts(ev.deleted_at) if ev.deleted_at else None,
+                    "deleted_by": str(ev.deleted_by) if ev.deleted_by else None,
                     "storage_kind": (
                         "derivative"
                         if "derivative" in str(ev.file_path).replace("\\", "/").lower()
@@ -284,10 +364,8 @@ class CaseTransferService:
             zf.writestr("crypto/signing_key_id.txt", self.signing.key_id)
             zf.writestr("crypto/public_key.pem", self.signing.public_key_pem())
 
-            for ev in evidences:
-                src = Path(ev.file_path)
-                if src.is_file():
-                    zf.write(src, f"files/{ev.sha256}")
+            for sha, src in sha_sources.items():
+                zf.write(src, f"files/{sha}")
 
         return output_path
 
@@ -404,37 +482,158 @@ class CaseTransferService:
         }
 
     def _validate_files(self, payload: dict, issues: list[str]) -> dict[str, Any]:
+        """Binário obrigatório só para evidência ativa.
+
+        Evidência com elo ``evidence_deleted`` na cadeia exportada não traz
+        ``files/{sha256}``. Pacotes antigos podem ainda listar esse hash no
+        ``file_manifest``; a ausência continua válida.
+        """
         manifest = payload["package"].get("file_manifest") or {}
-        missing = []
-        mismatch = []
+        deletions = _deletion_by_evidence_id(payload.get("custody_records"))
+        evidences = payload.get("evidences") or []
+        names = payload["zip_names"]
+
+        active_by_sha: dict[str, list[dict]] = {}
+        deleted_by_sha: dict[str, list[dict]] = {}
+        unsigned_deletion: list[dict] = []
+        for ev in evidences:
+            sha = ev.get("sha256") or ""
+            eid = str(ev.get("id"))
+            chain_deleted = eid in deletions
+            if ev.get("deleted_at") and not chain_deleted:
+                unsigned_deletion.append(ev)
+            if not sha:
+                if not chain_deleted:
+                    active_by_sha.setdefault("", []).append(ev)
+                continue
+            if chain_deleted:
+                deleted_by_sha.setdefault(sha, []).append(ev)
+            else:
+                active_by_sha.setdefault(sha, []).append(ev)
+
+        missing: list[dict] = []
+        mismatch: list[dict] = []
+        omitted: list[dict] = []
         checked = 0
         zf = zipfile.ZipFile(payload["zip_path"], "r")
         try:
-            for sha256, expected in manifest.items():
-                arc = f"files/{sha256}"
-                if arc not in payload["zip_names"]:
-                    missing.append({"sha256": sha256, "path": arc})
-                    continue
-                data = zf.read(arc)
+            checked_shas: set[str] = set()
+
+            def _check_bytes(sha: str, expected: str | None) -> None:
+                nonlocal checked
+                if sha in checked_shas:
+                    return
+                checked_shas.add(sha)
+                data = zf.read(f"files/{sha}")
                 actual = hashlib.sha256(data).hexdigest()
                 checked += 1
-                if actual != expected or actual != sha256:
+                if actual != sha or (expected is not None and actual != expected):
                     mismatch.append(
-                        {"sha256": sha256, "expected": expected, "actual": actual}
+                        {
+                            "sha256": sha,
+                            "expected": expected if expected is not None else sha,
+                            "actual": actual,
+                        }
+                    )
+
+            for sha, evs in active_by_sha.items():
+                arc = f"files/{sha}" if sha else ""
+                if not sha or arc not in names:
+                    for ev in evs:
+                        missing.append(
+                            {
+                                "sha256": sha,
+                                "path": arc,
+                                "evidence_id": ev.get("id"),
+                                "filename": ev.get("original_filename") or ev.get("filename"),
+                            }
+                        )
+                    continue
+                _check_bytes(sha, manifest.get(sha))
+
+            for sha, expected in manifest.items():
+                if sha in active_by_sha:
+                    continue
+                arc = f"files/{sha}"
+                owners = deleted_by_sha.get(sha) or []
+                if arc not in names:
+                    if owners:
+                        for ev in owners:
+                            omitted.append(
+                                {
+                                    "sha256": sha,
+                                    "evidence_id": ev.get("id"),
+                                    "filename": ev.get("original_filename")
+                                    or ev.get("filename"),
+                                    "reason": "evidence_deleted",
+                                }
+                            )
+                    else:
+                        missing.append(
+                            {
+                                "sha256": sha,
+                                "path": arc,
+                                "evidence_id": None,
+                                "filename": None,
+                            }
+                        )
+                    continue
+                _check_bytes(sha, expected)
+
+            omitted_ids = {item.get("evidence_id") for item in omitted}
+            for sha, evs in deleted_by_sha.items():
+                if f"files/{sha}" in names:
+                    continue
+                for ev in evs:
+                    if ev.get("id") in omitted_ids:
+                        continue
+                    omitted.append(
+                        {
+                            "sha256": sha,
+                            "evidence_id": ev.get("id"),
+                            "filename": ev.get("original_filename") or ev.get("filename"),
+                            "reason": "evidence_deleted",
+                        }
                     )
         finally:
             zf.close()
 
+        if unsigned_deletion:
+            labels = "; ".join(
+                _file_label(
+                    ev.get("original_filename") or ev.get("filename"),
+                    ev.get("id"),
+                    ev.get("sha256") or "",
+                )
+                for ev in unsigned_deletion[:8]
+            )
+            issues.append(
+                "Evidencia marcada como excluida sem elo evidence_deleted na cadeia: "
+                + labels
+            )
         if missing:
-            issues.append(f"{len(missing)} arquivo(s) ausente(s) no pacote")
+            labels = []
+            for item in missing[:8]:
+                if item.get("filename") or item.get("evidence_id"):
+                    labels.append(
+                        _file_label(item.get("filename"), item.get("evidence_id"), item["sha256"])
+                    )
+                else:
+                    labels.append(f"files/{item['sha256']}")
+            extra = len(missing) - len(labels)
+            message = f"{len(missing)} arquivo(s) ausente(s) no pacote: " + "; ".join(labels)
+            if extra:
+                message += f"; e mais {extra}"
+            issues.append(message)
         if mismatch:
             issues.append(f"{len(mismatch)} arquivo(s) com hash divergente")
 
         return {
-            "ok": not missing and not mismatch,
+            "ok": not missing and not mismatch and not unsigned_deletion,
             "checked": checked,
             "missing": missing,
             "hash_mismatch": mismatch,
+            "omitted_deleted": omitted,
         }
 
     def _validate_chain(self, payload: dict, issues: list[str]) -> dict[str, Any]:
@@ -830,26 +1029,51 @@ class CaseTransferService:
         upload_root.mkdir(parents=True, exist_ok=True)
         deriv_root.mkdir(parents=True, exist_ok=True)
 
+        deletions = _deletion_by_evidence_id(payload.get("custody_records"))
         with zipfile.ZipFile(zip_path, "r") as zf:
+            zip_names = set(zf.namelist())
             for ev in payload["evidences"]:
                 sha = ev["sha256"]
-                arc = f"files/{sha}"
+                deletion = deletions.get(str(ev["id"]))
                 kind = ev.get("storage_kind", "upload")
                 if kind == "derivative":
                     dest_dir = deriv_root / str(case_id)
                 else:
                     dest_dir = upload_root / str(case_id)
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                dest = dest_dir / ev["filename"]
-                with zf.open(arc) as src, open(dest, "wb") as out:
-                    shutil.copyfileobj(src, out)
+                if deletion:
+                    dest_path = ""
+                    deleted_at = _naive_utc(deletion.get("deleted_at")) or _naive_utc(
+                        ev.get("deleted_at")
+                    )
+                    deleted_by_raw = deletion.get("deleted_by") or ev.get("deleted_by")
+                else:
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = dest_dir / ev["filename"]
+                    arc = f"files/{sha}"
+                    if arc not in zip_names:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=(
+                                "Arquivo ausente no pacote para evidencia ativa: "
+                                + _file_label(
+                                    ev.get("original_filename") or ev.get("filename"),
+                                    ev.get("id"),
+                                    sha,
+                                )
+                            ),
+                        )
+                    with zf.open(arc) as src, open(dest, "wb") as out:
+                        shutil.copyfileobj(src, out)
+                    dest_path = str(dest)
+                    deleted_at = None
+                    deleted_by_raw = None
 
                 evidence = Evidence(
                     id=uuid.UUID(ev["id"]),
                     case_id=case_id,
                     filename=ev["filename"],
                     original_filename=ev["original_filename"],
-                    file_path=str(dest),
+                    file_path=dest_path,
                     file_size=ev["file_size"],
                     file_type=ev["file_type"],
                     mime_type=ev.get("mime_type"),
@@ -859,6 +1083,8 @@ class CaseTransferService:
                     created_at=datetime.fromisoformat(
                         ev["created_at"].replace("Z", "+00:00")
                     ).replace(tzinfo=None),
+                    deleted_at=deleted_at,
+                    deleted_by=uuid.UUID(str(deleted_by_raw)) if deleted_by_raw else None,
                 )
                 self.db.add(evidence)
 
@@ -897,6 +1123,9 @@ class CaseTransferService:
                         ).replace(tzinfo=None),
                     )
                 )
+            # O fechamento aponta para custody_records.id. Sem este flush o
+            # SQLAlchemy pode inserir case_closures antes da cadeia.
+            self.db.flush()
 
         for cl in payload["closures"]:
             self.db.add(
@@ -1053,6 +1282,7 @@ class CaseTransferService:
         """Evidencias referenciadas na cadeia mas ausentes de evidences.json (ex.: soft-deleted)."""
         known = {str(e["id"]) for e in payload.get("evidences") or []}
         created_by = uuid.UUID(str(case_data["created_by"]))
+        deletions = _deletion_by_evidence_id(payload.get("custody_records"))
         placeholder_sha = "0" * 64
 
         for rec in payload.get("custody_records") or []:
@@ -1080,6 +1310,7 @@ class CaseTransferService:
             if ftype not in ("imagem", "audio", "video", "pdf"):
                 ftype = "imagem"
 
+            deletion = deletions.get(key)
             self.db.add(
                 Evidence(
                     id=ev_uuid,
@@ -1093,10 +1324,16 @@ class CaseTransferService:
                     sha256=sha,
                     extra_metadata={
                         "imported_vcp_stub": True,
-                        "purged_with_case": True,
+                        "purged_with_case": deletion is None,
                     },
                     uploaded_by=uuid.UUID(str(rec.get("user_id", created_by))),
                     created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                    deleted_at=_naive_utc(deletion.get("deleted_at")) if deletion else None,
+                    deleted_by=(
+                        uuid.UUID(str(deletion["deleted_by"]))
+                        if deletion and deletion.get("deleted_by")
+                        else None
+                    ),
                 )
             )
             known.add(key)
@@ -1130,6 +1367,7 @@ class CaseTransferService:
             ensure(sig.get("user_id"), f"imported_sig_{str(sig.get('user_id', ''))[:8]}")
         for ev in payload.get("evidences") or []:
             ensure(ev.get("uploaded_by"), f"imported_uploader_{str(ev.get('uploaded_by', ''))[:8]}")
+            ensure(ev.get("deleted_by"), f"imported_deleter_{str(ev.get('deleted_by', ''))[:8]}")
         for job in payload.get("analysis_jobs") or []:
             ensure(job.get("created_by"), f"imported_job_{str(job.get('created_by', ''))[:8]}")
 

@@ -17,3 +17,7 @@
 
 ## TU-XFER-005: Validate detecta arquivo adulterado
 - **Verificações**: `valid=false`, `files.hash_mismatch` não vazio
+
+## TU-XFER-006: Exclusão lógica não exige binário
+- **Cenário**: evidência com elo `evidence_deleted` e arquivo removido do disco; pacote antigo com o hash ainda no `file_manifest` e sem `files/{sha256}`
+- **Verificações**: exportação e validação `valid=true`; importação recria a evidência com `deleted_at`; evidência ativa ausente no ZIP falha nomeando o arquivo
