@@ -7,6 +7,7 @@ export const EVIDENCE_TYPE_LABELS: Record<string, string> = {
   video: "Videos",
   audio: "Audio",
   pdf: "Documentos PDF",
+  documento: "Documentos",
 };
 
 export function groupEvidencesByType(evidences: Evidence[]): {

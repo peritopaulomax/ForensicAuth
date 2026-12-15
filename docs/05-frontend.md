@@ -91,6 +91,8 @@ O modal consulta `POST /cases/{id}/evidences/deletion-preview` e exibe: itens no
 | Referências globais e de plugin | `components/CaseReferencesPanel.tsx` |
 | Aba Derivados (item e pacote do mesmo job) | `components/DerivativesPanel.tsx` |
 
+A aba Derivados abre agrupada por job: técnica, insumo, data, procedimento e artefatos do mesmo `source_job_id`. A visão por tipo de arquivo continua disponível como filtro secundário. O nome oficial gravado na custódia não muda; a tela mostra o papel do artefato. Imagens derivadas podem ser copiadas para a área de transferência. Texto e JSON não têm cópia genérica, porque o formato varia entre técnicas.
+
 O estado local é sincronizado pelo **resultado do servidor** (`deleted` + `dependents_deleted`), não por otimismo: falha parcial no lote deixa a lista coerente e mostra o erro. Derivado cujo insumo foi excluído aparece com a marca "insumo excluído".
 
 ## Serviços HTTP

@@ -298,9 +298,14 @@ export async function listCaseDerivatives(caseId: string): Promise<Evidence[]> {
   return response.data;
 }
 
-export async function downloadEvidenceFile(evidenceId: string, filename: string): Promise<void> {
+export async function fetchEvidenceFileBlob(evidenceId: string): Promise<Blob> {
   const response = await api.get(`/evidences/${evidenceId}/file`, { responseType: "blob" });
-  const url = URL.createObjectURL(response.data);
+  return response.data as Blob;
+}
+
+export async function downloadEvidenceFile(evidenceId: string, filename: string): Promise<void> {
+  const blob = await fetchEvidenceFileBlob(evidenceId);
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;

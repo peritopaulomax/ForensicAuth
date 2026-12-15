@@ -8,6 +8,20 @@ import FileListViewHeader from "@/components/FileListViewHeader";
 import { useFileListViewMode } from "@/lib/fileListViewMode";
 import { evidenceUsesThumbnail } from "@/lib/fileTypeIcons";
 import { EVIDENCE_TYPE_LABELS, groupEvidencesByType } from "@/lib/evidenceByType";
+import { copyEvidenceImageToClipboard } from "@/lib/copyImageClipboard";
+import {
+  artifactDisplayTitle,
+  derivativeJobId,
+  derivativeParentIds,
+  derivativeProcedure,
+  derivativeTechniqueId,
+  filterDerivatives,
+  formatJobTimestamp,
+  groupDerivativesByJob,
+  parentDisplayName,
+  type DerivativeGroupMode,
+} from "@/lib/derivativeJobs";
+import { resolveTechniqueLabel } from "@/config/forensicTechniqueMeta";
 import type { Evidence, EvidenceDeletionResult } from "@/types/api";
 import { fileGridContainerStyle, scrollableListStyle } from "@/styles/listHeights";
 
@@ -18,6 +32,13 @@ interface Props {
   initialGraphEvidenceId?: string | null;
 }
 
+const actionButtonStyle = {
+  padding: "0.35rem 0.6rem",
+  borderRadius: 6,
+  cursor: "pointer",
+  fontSize: "0.75rem",
+} as const;
+
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
   const k = 1024;
@@ -26,21 +47,9 @@ function formatBytes(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
-function formatParams(meta: Record<string, unknown>): string {
-  const technique = meta.technique as string | undefined;
-  const params = (meta.parameters as Record<string, unknown>) || {};
-  if (technique === "ela") {
-    const parts: string[] = ["ELA"];
-    if (params.channel_mode) parts.push(String(params.channel_mode).toUpperCase());
-    if (params.quality != null) parts.push(`Q${params.quality}`);
-    if (params.gain != null) parts.push(`G${params.gain}`);
-    return parts.join(" · ");
-  }
-  if (technique === "audio_spectrogram") {
-    return "Espectrograma STFT";
-  }
-  if (technique) return technique.toUpperCase();
-  return "—";
+function canCopyImage(evidence: Evidence): boolean {
+  return evidenceUsesThumbnail(evidence.file_type, evidence.original_filename, evidence.mime_type)
+    && evidence.file_type !== "video";
 }
 
 export default function DerivativesPanel({
@@ -52,10 +61,19 @@ export default function DerivativesPanel({
   const [derivatives, setDerivatives] = useState<Evidence[]>([]);
   const [loading, setLoading] = useState(true);
   const [exportingId, setExportingId] = useState<string | null>(null);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [graphTarget, setGraphTarget] = useState<Evidence | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<Evidence[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [viewMode, setViewMode] = useFileListViewMode();
+  const [groupMode, setGroupMode] = useState<DerivativeGroupMode>("job");
+  const [query, setQuery] = useState("");
+  const [techniqueId, setTechniqueId] = useState("");
+  const [parentId, setParentId] = useState("");
+  const [fileType, setFileType] = useState("");
+  const [collapsedJobs, setCollapsedJobs] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (!initialGraphEvidenceId || derivatives.length === 0) return;
@@ -65,8 +83,8 @@ export default function DerivativesPanel({
 
   const lookup = useMemo(() => {
     const map = new Map<string, Evidence>();
-    for (const e of parentEvidences) map.set(e.id, e);
-    for (const d of derivatives) map.set(d.id, d);
+    for (const evidence of parentEvidences) map.set(evidence.id, evidence);
+    for (const derivative of derivatives) map.set(derivative.id, derivative);
     return map;
   }, [parentEvidences, derivatives]);
 
@@ -87,10 +105,41 @@ export default function DerivativesPanel({
     load();
   }, [load, refreshKey]);
 
-  async function handleExport(ev: Evidence) {
-    setExportingId(ev.id);
+  const visible = useMemo(
+    () => filterDerivatives(derivatives, { query, techniqueId, parentId, fileType }, lookup),
+    [derivatives, query, techniqueId, parentId, fileType, lookup],
+  );
+
+  const jobs = useMemo(() => groupDerivativesByJob(visible, lookup), [visible, lookup]);
+  const { grouped, types } = useMemo(() => groupEvidencesByType(visible), [visible]);
+
+  const techniqueOptions = useMemo(() => {
+    const ids = [...new Set(derivatives.map(derivativeTechniqueId).filter(Boolean))];
+    return ids
+      .map((id) => ({ id, label: resolveTechniqueLabel(id) }))
+      .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+  }, [derivatives]);
+
+  const parentOptions = useMemo(() => {
+    const ids = [...new Set(derivatives.flatMap(derivativeParentIds))];
+    return ids
+      .map((id) => ({ id, label: parentDisplayName(id, lookup) }))
+      .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+  }, [derivatives, lookup]);
+
+  const typeOptions = useMemo(() => {
+    const values = [...new Set(derivatives.map((item) => item.file_type).filter(Boolean))];
+    return values.map((value) => ({
+      id: value,
+      label: EVIDENCE_TYPE_LABELS[value] || value,
+    }));
+  }, [derivatives]);
+
+  async function handleExport(evidence: Evidence) {
+    setExportingId(evidence.id);
+    setError("");
     try {
-      await downloadEvidenceFile(ev.id, ev.original_filename);
+      await downloadEvidenceFile(evidence.id, evidence.original_filename);
     } catch {
       setError("Erro ao exportar derivado");
     } finally {
@@ -98,69 +147,185 @@ export default function DerivativesPanel({
     }
   }
 
-  function renderParents(meta: Record<string, unknown>) {
-    const listed = Array.isArray(meta.parent_evidence_ids)
-      ? meta.parent_evidence_ids.filter((id): id is string => typeof id === "string" && id.length > 0)
-      : [];
-    const ids = listed.length > 0 ? listed : [meta.parent_evidence_id].filter((id): id is string => typeof id === "string");
-    if (ids.length === 0) return renderParent(undefined);
-    return (
-      <>
-        {ids.map((id, index) => (
-          <span key={`${id}-${index}`}>
-            {index > 0 ? " · " : null}
-            {renderParent(id)}
-          </span>
-        ))}
-      </>
-    );
+  async function handleExportPackage(items: Evidence[]) {
+    setError("");
+    try {
+      for (const item of items) {
+        await downloadEvidenceFile(item.id, item.original_filename);
+      }
+      setNotice(`${items.length} arquivo(s) do job exportado(s).`);
+    } catch {
+      setError("Erro ao exportar o pacote do job");
+    }
   }
 
-  /** Pai ausente do lookup = insumo excluido (soft-delete): sinalizar em vez de mostrar id cru. */
-  function renderParent(parentId: string | undefined) {
-    if (!parentId) return <>—</>;
-    const parent = lookup.get(parentId);
-    if (parent) return <>{parent.original_filename}</>;
+  async function handleCopyImage(evidence: Evidence) {
+    setCopyingId(evidence.id);
+    setError("");
+    setNotice("");
+    try {
+      await copyEvidenceImageToClipboard(evidence.id);
+      setCopiedId(evidence.id);
+      setNotice("Imagem copiada. Cole no laudo ou no editor.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível copiar a imagem");
+    } finally {
+      setCopyingId(null);
+    }
+  }
+
+  function renderParents(evidence: Evidence) {
+    const ids = derivativeParentIds(evidence);
+    if (ids.length === 0) return <>—</>;
     return (
-      <span
-        data-testid="deleted-parent-badge"
-        title="O insumo desta derivacao foi excluido do caso"
-        style={{
-          display: "inline-block",
-          padding: "0 0.35rem",
-          borderRadius: 4,
-          background: "#fef3c7",
-          border: "1px solid #fde68a",
-          color: "#92400e",
-          fontSize: "0.7rem",
-        }}
-      >
-        insumo excluido
-      </span>
+      <>
+        {ids.map((id, index) => {
+          const name = parentDisplayName(id, lookup, evidence);
+          const missing = name === "insumo excluído";
+          return (
+            <span key={`${id}-${index}`}>
+              {index > 0 ? " · " : null}
+              {missing ? (
+                <span
+                  data-testid="deleted-parent-badge"
+                  title="O insumo desta derivação foi excluído do caso"
+                  style={{
+                    display: "inline-block",
+                    padding: "0 0.35rem",
+                    borderRadius: 4,
+                    background: "#fef3c7",
+                    border: "1px solid #fde68a",
+                    color: "#92400e",
+                    fontSize: "0.7rem",
+                  }}
+                >
+                  insumo excluído
+                </span>
+              ) : (
+                name
+              )}
+            </span>
+          );
+        })}
+      </>
     );
   }
 
   function handleDeleted(result: EvidenceDeletionResult) {
     const removed = new Set([...result.deleted, ...result.dependents_deleted]);
-    setDerivatives((prev) => prev.filter((ev) => !removed.has(ev.id)));
+    setDerivatives((prev) => prev.filter((evidence) => !removed.has(evidence.id)));
     if (result.failed.length > 0) {
-      setError(result.failed.map((f) => f.detail).join("; "));
+      setError(result.failed.map((failure) => failure.detail).join("; "));
     }
   }
 
-  const { grouped, types } = useMemo(() => groupEvidencesByType(derivatives), [derivatives]);
+  function toggleJob(jobId: string) {
+    setCollapsedJobs((current) => {
+      const next = new Set(current);
+      if (next.has(jobId)) next.delete(jobId);
+      else next.add(jobId);
+      return next;
+    });
+  }
 
-  const groupedByJob = useMemo(() => {
-    const buckets = new Map<string, Evidence[]>();
-    for (const ev of derivatives) {
-      const meta = ev.extra_metadata || {};
-      const key = String(meta.derivation_group_id || meta.source_job_id || ev.id);
-      const bucket = buckets.get(key) ?? [];
-      bucket.push(ev);
-      buckets.set(key, bucket);
+  function renderActions(evidence: Evidence) {
+    return (
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+        {canCopyImage(evidence) && (
+          <button
+            type="button"
+            data-testid="copy-derivative-image"
+            onClick={() => void handleCopyImage(evidence)}
+            disabled={copyingId === evidence.id}
+            style={{
+              ...actionButtonStyle,
+              background: copiedId === evidence.id ? "#ecfdf5" : "#fff",
+              color: "#065f46",
+              border: "1px solid #a7f3d0",
+            }}
+          >
+            {copyingId === evidence.id ? "Copiando…" : copiedId === evidence.id ? "Copiada" : "Copiar imagem"}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => void handleExport(evidence)}
+          disabled={exportingId === evidence.id}
+          style={{
+            ...actionButtonStyle,
+            background: "#1a1a2e",
+            color: "#fff",
+            border: "none",
+            cursor: exportingId === evidence.id ? "wait" : "pointer",
+          }}
+        >
+          {exportingId === evidence.id ? "…" : "Exportar"}
+        </button>
+        <button
+          type="button"
+          onClick={() => setGraphTarget(evidence)}
+          style={{
+            ...actionButtonStyle,
+            background: "#fff",
+            color: "#1a1a2e",
+            border: "1px solid #d1d5db",
+          }}
+        >
+          Grafo
+        </button>
+        <button
+          type="button"
+          data-testid="delete-derivative"
+          onClick={() => setDeleteTargets([evidence])}
+          title="Excluir derivado"
+          style={{
+            ...actionButtonStyle,
+            background: "#fff",
+            color: "#991b1b",
+            border: "1px solid #fecaca",
+          }}
+        >
+          Excluir
+        </button>
+      </div>
+    );
+  }
+
+  function renderPreview(evidence: Evidence, size: number) {
+    const parentIdValue = derivativeParentIds(evidence)[0];
+    const showThumb = evidenceUsesThumbnail(evidence.file_type, evidence.original_filename, evidence.mime_type);
+    if (showThumb) {
+      return (
+        <DerivativeThumbnailPair
+          parentEvidenceId={parentIdValue}
+          derivativeEvidenceId={evidence.id}
+          fileType={evidence.file_type}
+          size={size}
+        />
+      );
     }
-    return [...buckets.entries()].filter(([, items]) => items.length > 1);
-  }, [derivatives]);
+    return (
+      <EvidenceFilePreview
+        evidenceId={evidence.id}
+        fileType={evidence.file_type}
+        filename={evidence.original_filename}
+        size={size}
+      />
+    );
+  }
+
+  function renderArtifactDetails(evidence: Evidence) {
+    return (
+      <details style={{ fontSize: "0.72rem", color: "#6b7280" }}>
+        <summary style={{ cursor: "pointer" }}>Arquivo e hash</summary>
+        <div style={{ marginTop: "0.35rem", lineHeight: 1.45 }}>
+          <div>Arquivo oficial: {evidence.original_filename}</div>
+          <div>{formatBytes(evidence.file_size)} · {EVIDENCE_TYPE_LABELS[evidence.file_type] || evidence.file_type}</div>
+          <div style={{ fontFamily: "monospace", wordBreak: "break-all" }}>SHA-256: {evidence.sha256}</div>
+        </div>
+      </details>
+    );
+  }
 
   if (loading) {
     return <p style={{ color: "#6b7280", padding: "1rem 0" }}>Carregando derivados…</p>;
@@ -168,14 +333,23 @@ export default function DerivativesPanel({
 
   return (
     <div>
-      <FileListViewHeader viewMode={viewMode} onViewModeChange={setViewMode} style={{ marginBottom: "1rem" }}>
-        <div>
+      {groupMode === "type" ? (
+        <FileListViewHeader viewMode={viewMode} onViewModeChange={setViewMode} style={{ marginBottom: "1rem" }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: "1.15rem", color: "#1a1a2e" }}>Derivados</h2>
+            <p style={{ margin: "0.35rem 0 0", fontSize: "0.8rem", color: "#6b7280" }}>
+              Visão secundária por tipo de arquivo. A leitura principal continua sendo o job.
+            </p>
+          </div>
+        </FileListViewHeader>
+      ) : (
+        <div style={{ marginBottom: "1rem" }}>
           <h2 style={{ margin: 0, fontSize: "1.15rem", color: "#1a1a2e" }}>Derivados</h2>
           <p style={{ margin: "0.35rem 0 0", fontSize: "0.8rem", color: "#6b7280" }}>
-            Arquivos registrados na cadeia de custodia. Exportacao permitida somente aqui.
+            Resultados salvos na cadeia de custódia, agrupados pelo job que os produziu.
           </p>
         </div>
-      </FileListViewHeader>
+      )}
 
       {error && (
         <div
@@ -191,42 +365,18 @@ export default function DerivativesPanel({
           {error}
         </div>
       )}
-
-      {groupedByJob.length > 0 && (
+      {notice && !error && (
         <div
           style={{
+            background: "#ecfdf5",
+            color: "#065f46",
+            padding: "0.6rem 1rem",
+            borderRadius: "6px",
             marginBottom: "1rem",
-            padding: "0.75rem 1rem",
-            borderRadius: 8,
-            background: "#f8fafc",
-            border: "1px solid #e2e8f0",
-            fontSize: "0.8rem",
-            color: "#334155",
+            fontSize: "0.85rem",
           }}
         >
-          <strong>{groupedByJob.length}</strong> pacote(s) com multiplos artefatos do mesmo job
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.5rem" }}>
-            {groupedByJob.map(([groupId, items]) => (
-              <button
-                key={groupId}
-                type="button"
-                data-testid="delete-derivative-package"
-                onClick={() => setDeleteTargets(items)}
-                title={items.map((item) => item.original_filename).join(", ")}
-                style={{
-                  padding: "0.25rem 0.55rem",
-                  background: "#fff",
-                  color: "#991b1b",
-                  border: "1px solid #fecaca",
-                  borderRadius: 6,
-                  cursor: "pointer",
-                  fontSize: "0.75rem",
-                }}
-              >
-                Excluir pacote {groupId.slice(0, 8)}… ({items.length})
-              </button>
-            ))}
-          </div>
+          {notice}
         </div>
       )}
 
@@ -240,277 +390,296 @@ export default function DerivativesPanel({
             borderRadius: "8px",
           }}
         >
-          Nenhum derivado salvo ainda. Use &quot;Salvar como derivado&quot; nas analises para registrar resultados aqui.
+          Nenhum derivado salvo ainda. Use &quot;Salvar como derivado&quot; nas análises para registrar resultados aqui.
         </div>
       ) : (
-        types.map((fileType) => (
-          <section key={fileType} style={{ marginBottom: "1.5rem" }}>
-            <h3
-              style={{
-                fontSize: "0.85rem",
-                fontWeight: 600,
-                color: "#374151",
-                marginBottom: "0.6rem",
-                textTransform: "uppercase",
-                letterSpacing: "0.03em",
-              }}
+        <>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "0.5rem",
+              marginBottom: "1rem",
+              alignItems: "center",
+            }}
+          >
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Buscar técnica, insumo ou artefato"
+              aria-label="Buscar derivados"
+              style={{ flex: "1 1 100%", minWidth: 0, padding: "0.45rem 0.6rem", border: "1px solid #d1d5db", borderRadius: 6 }}
+            />
+            <select
+              value={techniqueId}
+              onChange={(event) => setTechniqueId(event.target.value)}
+              aria-label="Filtrar por técnica"
+              style={{ flex: "1 1 180px", minWidth: 0, padding: "0.45rem 0.5rem", border: "1px solid #d1d5db", borderRadius: 6 }}
             >
-              {EVIDENCE_TYPE_LABELS[fileType] || fileType} ({grouped[fileType].length})
-            </h3>
-            <div
-              style={
-                viewMode === "grid"
-                  ? {
-                      ...fileGridContainerStyle,
-                      gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-                    }
-                  : {
-                      border: "1px solid #e5e7eb",
-                      borderRadius: 8,
-                      overflow: "hidden",
-                      background: "#fff",
-                      ...scrollableListStyle,
-                      maxHeight: 520,
-                    }
-              }
+              <option value="">Todas as técnicas</option>
+              {techniqueOptions.map((option) => (
+                <option key={option.id} value={option.id}>{option.label}</option>
+              ))}
+            </select>
+            <select
+              value={parentId}
+              onChange={(event) => setParentId(event.target.value)}
+              aria-label="Filtrar por insumo"
+              style={{ flex: "1 1 180px", minWidth: 0, padding: "0.45rem 0.5rem", border: "1px solid #d1d5db", borderRadius: 6 }}
             >
-              {grouped[fileType].map((ev) => {
-                const meta = ev.extra_metadata || {};
-                const parentId = meta.parent_evidence_id as string | undefined;
-                const groupId = (meta.derivation_group_id || meta.source_job_id) as string | undefined;
-                const procedure =
-                  (meta.procedure_summary as string) || formatParams(meta as Record<string, unknown>);
-                const showThumb = evidenceUsesThumbnail(ev.file_type, ev.original_filename, ev.mime_type);
+              <option value="">Todos os insumos</option>
+              {parentOptions.map((option) => (
+                <option key={option.id} value={option.id}>{option.label}</option>
+              ))}
+            </select>
+            <select
+              value={fileType}
+              onChange={(event) => setFileType(event.target.value)}
+              aria-label="Filtrar por tipo de artefato"
+              style={{ flex: "1 1 160px", minWidth: 0, padding: "0.45rem 0.5rem", border: "1px solid #d1d5db", borderRadius: 6 }}
+            >
+              <option value="">Todos os tipos</option>
+              {typeOptions.map((option) => (
+                <option key={option.id} value={option.id}>{option.label}</option>
+              ))}
+            </select>
+            <div style={{ display: "inline-flex", border: "1px solid #d1d5db", borderRadius: 6, overflow: "hidden" }}>
+              <button
+                type="button"
+                data-testid="group-derivatives-by-job"
+                onClick={() => setGroupMode("job")}
+                style={{
+                  padding: "0.4rem 0.7rem",
+                  border: "none",
+                  background: groupMode === "job" ? "#1a1a2e" : "#fff",
+                  color: groupMode === "job" ? "#fff" : "#374151",
+                  cursor: "pointer",
+                  fontSize: "0.78rem",
+                }}
+              >
+                Por job
+              </button>
+              <button
+                type="button"
+                data-testid="group-derivatives-by-type"
+                onClick={() => setGroupMode("type")}
+                style={{
+                  padding: "0.4rem 0.7rem",
+                  border: "none",
+                  background: groupMode === "type" ? "#1a1a2e" : "#fff",
+                  color: groupMode === "type" ? "#fff" : "#374151",
+                  cursor: "pointer",
+                  fontSize: "0.78rem",
+                }}
+              >
+                Por tipo
+              </button>
+            </div>
+          </div>
 
-                if (viewMode === "list") {
-                  return (
-                    <div
-                      key={ev.id}
+          {visible.length === 0 ? (
+            <p style={{ color: "#6b7280" }}>Nenhum derivado corresponde aos filtros.</p>
+          ) : groupMode === "job" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+              {jobs.map((job) => {
+                const collapsed = collapsedJobs.has(job.id);
+                return (
+                  <section
+                    key={job.id}
+                    data-testid="derivative-job-panel"
+                    style={{ border: "1px solid #e5e7eb", borderRadius: 8, background: "#fff" }}
+                  >
+                    <header
                       style={{
-                        display: "grid",
-                        gridTemplateColumns: "minmax(120px, auto) 1fr auto auto auto",
+                        display: "flex",
+                        justifyContent: "space-between",
                         gap: "0.75rem",
-                        padding: "0.65rem 0.85rem",
-                        alignItems: "center",
-                        borderBottom: "1px solid #f3f4f6",
-                        background: "#fff",
+                        padding: "0.85rem 1rem",
+                        background: "#f8fafc",
+                        borderBottom: collapsed ? "none" : "1px solid #e5e7eb",
+                        flexWrap: "wrap",
                       }}
                     >
-                      {showThumb ? (
-                        <DerivativeThumbnailPair
-                          parentEvidenceId={parentId}
-                          derivativeEvidenceId={ev.id}
-                          fileType={ev.file_type}
-                          size={40}
-                        />
-                      ) : (
-                        <EvidenceFilePreview
-                          evidenceId={ev.id}
-                          fileType={ev.file_type}
-                          filename={ev.original_filename}
-                          size={40}
-                        />
-                      )}
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#1a1a2e" }} title={ev.original_filename}>
-                          {ev.original_filename}
-                        </div>
-                        <div style={{ fontSize: "0.75rem", color: "#6b7280" }}>
-                          {procedure} · {renderParents(meta as Record<string, unknown>)} · {formatBytes(ev.file_size)}
-                          {groupId && (
-                            <> · pacote job {groupId.slice(0, 8)}…</>
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleExport(ev)}
-                        disabled={exportingId === ev.id}
-                        style={{
-                          padding: "0.35rem 0.6rem",
-                          background: "#1a1a2e",
-                          color: "#fff",
-                          border: "none",
-                          borderRadius: 6,
-                          cursor: exportingId === ev.id ? "wait" : "pointer",
-                          fontSize: "0.75rem",
-                        }}
-                      >
-                        {exportingId === ev.id ? "…" : "Exportar"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setGraphTarget(ev)}
-                        style={{
-                          padding: "0.35rem 0.6rem",
-                          background: "#fff",
-                          color: "#1a1a2e",
-                          border: "1px solid #d1d5db",
-                          borderRadius: 6,
-                          cursor: "pointer",
-                          fontSize: "0.75rem",
-                        }}
-                      >
-                        Grafo
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="delete-derivative"
-                        onClick={() => setDeleteTargets([ev])}
-                        title="Excluir derivado"
-                        style={{
-                          padding: "0.35rem 0.6rem",
-                          background: "#fff",
-                          color: "#991b1b",
-                          border: "1px solid #fecaca",
-                          borderRadius: 6,
-                          cursor: "pointer",
-                          fontSize: "0.75rem",
-                        }}
-                      >
-                        Excluir
-                      </button>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div
-                    key={ev.id}
-                    style={{
-                      border: "1px solid #e5e7eb",
-                      borderRadius: "8px",
-                      padding: "0.85rem",
-                      background: "#fff",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "0.5rem",
-                    }}
-                  >
-                    <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start" }}>
-                      {showThumb ? (
-                        <DerivativeThumbnailPair
-                          parentEvidenceId={parentId}
-                          derivativeEvidenceId={ev.id}
-                          fileType={ev.file_type}
-                          size={52}
-                        />
-                      ) : (
-                        <EvidenceFilePreview
-                          evidenceId={ev.id}
-                          fileType={ev.file_type}
-                          filename={ev.original_filename}
-                          size={52}
-                        />
-                      )}
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div
+                        <button
+                          type="button"
+                          onClick={() => toggleJob(job.id)}
                           style={{
-                            fontWeight: 600,
-                            fontSize: "0.85rem",
+                            background: "none",
+                            border: "none",
+                            padding: 0,
+                            cursor: "pointer",
+                            textAlign: "left",
                             color: "#1a1a2e",
-                            wordBreak: "break-word",
                           }}
-                          title={ev.original_filename}
                         >
-                          {ev.original_filename}
+                          <strong style={{ fontSize: "0.95rem" }}>
+                            {collapsed ? "▸" : "▾"} {job.techniqueLabel}
+                          </strong>
+                        </button>
+                        <div style={{ fontSize: "0.78rem", color: "#4b5563", marginTop: "0.25rem" }}>
+                          {job.procedure}
                         </div>
                         <div style={{ fontSize: "0.75rem", color: "#6b7280", marginTop: "0.2rem" }}>
-                          {formatBytes(ev.file_size)}
+                          Origem: {job.parentNames.length > 0 ? job.parentNames.join(" · ") : "—"}
+                          {" · "}
+                          {formatJobTimestamp(job.completedAt)}
+                          {" · "}
+                          {job.items.length} artefato(s)
                         </div>
+                        {job.headline.length > 0 && (
+                          <div style={{ fontSize: "0.75rem", color: "#1f2937", marginTop: "0.25rem" }}>
+                            {job.headline.join(" · ")}
+                          </div>
+                        )}
                       </div>
-                    </div>
-
-                    <div
-                      style={{
-                        fontSize: "0.75rem",
-                        color: "#374151",
-                        background: "#f9fafb",
-                        borderRadius: "4px",
-                        padding: "0.45rem 0.55rem",
-                        lineHeight: 1.4,
-                      }}
-                    >
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", alignItems: "flex-start" }}>
+                        <button
+                          type="button"
+                          onClick={() => void handleExportPackage(job.items)}
+                          style={{
+                            ...actionButtonStyle,
+                            background: "#1a1a2e",
+                            color: "#fff",
+                            border: "none",
+                          }}
+                        >
+                          Exportar job
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGraphTarget(job.items[0])}
+                          style={{
+                            ...actionButtonStyle,
+                            background: "#fff",
+                            color: "#1a1a2e",
+                            border: "1px solid #d1d5db",
+                          }}
+                        >
+                          Grafo do job
+                        </button>
+                        {job.items.length > 1 && (
+                          <button
+                            type="button"
+                            data-testid="delete-derivative-package"
+                            onClick={() => setDeleteTargets(job.items)}
+                            style={{
+                              ...actionButtonStyle,
+                              background: "#fff",
+                              color: "#991b1b",
+                              border: "1px solid #fecaca",
+                            }}
+                          >
+                            Excluir pacote ({job.items.length})
+                          </button>
+                        )}
+                      </div>
+                    </header>
+                    {!collapsed && (
                       <div>
-                        <strong>Procedimento:</strong> {procedure}
+                        {job.items.map((evidence) => (
+                          <div
+                            key={evidence.id}
+                            style={{
+                              display: "grid",
+                              gridTemplateColumns: "auto minmax(0, 1fr)",
+                              gap: "0.75rem",
+                              padding: "0.75rem 1rem",
+                              borderBottom: "1px solid #f3f4f6",
+                              alignItems: "start",
+                            }}
+                          >
+                            {renderPreview(evidence, 52)}
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#1a1a2e" }}>
+                                {artifactDisplayTitle(evidence)}
+                              </div>
+                              <div style={{ fontSize: "0.75rem", color: "#6b7280", margin: "0.15rem 0 0.4rem" }}>
+                                {renderParents(evidence)} · {formatBytes(evidence.file_size)}
+                              </div>
+                              {renderActions(evidence)}
+                              <div style={{ marginTop: "0.4rem" }}>{renderArtifactDetails(evidence)}</div>
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                      <div>
-                        <strong>Origem:</strong> {renderParents(meta as Record<string, unknown>)}
-                      </div>
-                      {groupId && (
-                        <div>
-                          <strong>Pacote job:</strong> {groupId.slice(0, 8)}…
-                        </div>
-                      )}
-                      <div
-                        style={{
-                          fontFamily: "monospace",
-                          fontSize: "0.68rem",
-                          color: "#9ca3af",
-                          marginTop: "0.25rem",
-                          wordBreak: "break-all",
-                        }}
-                      >
-                        SHA-256: {ev.sha256}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleExport(ev)}
-                      disabled={exportingId === ev.id}
-                      style={{
-                        padding: "0.45rem 0.75rem",
-                        background: "#1a1a2e",
-                        color: "#fff",
-                        border: "none",
-                        borderRadius: "6px",
-                        cursor: exportingId === ev.id ? "wait" : "pointer",
-                        fontSize: "0.8rem",
-                        fontWeight: 500,
-                      }}
-                    >
-                      {exportingId === ev.id ? "Exportando…" : "Exportar"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setGraphTarget(ev)}
-                      style={{
-                        padding: "0.45rem 0.75rem",
-                        background: "#fff",
-                        color: "#1a1a2e",
-                        border: "1px solid #d1d5db",
-                        borderRadius: "6px",
-                        cursor: "pointer",
-                        fontSize: "0.8rem",
-                        fontWeight: 500,
-                      }}
-                    >
-                      Grafo de derivacao
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="delete-derivative"
-                      onClick={() => setDeleteTargets([ev])}
-                      style={{
-                        padding: "0.45rem 0.75rem",
-                        background: "#fff",
-                        color: "#991b1b",
-                        border: "1px solid #fecaca",
-                        borderRadius: "6px",
-                        cursor: "pointer",
-                        fontSize: "0.8rem",
-                        fontWeight: 500,
-                      }}
-                    >
-                      Excluir derivado
-                    </button>
-                  </div>
+                    )}
+                  </section>
                 );
               })}
             </div>
-          </section>
-        ))
+          ) : (
+            types.map((type) => (
+              <section key={type} style={{ marginBottom: "1.5rem" }}>
+                <h3
+                  style={{
+                    fontSize: "0.85rem",
+                    fontWeight: 600,
+                    color: "#374151",
+                    marginBottom: "0.6rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.03em",
+                  }}
+                >
+                  {EVIDENCE_TYPE_LABELS[type] || type} ({grouped[type].length})
+                </h3>
+                <div
+                  style={
+                    viewMode === "grid"
+                      ? {
+                          ...fileGridContainerStyle,
+                          gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+                        }
+                      : {
+                          border: "1px solid #e5e7eb",
+                          borderRadius: 8,
+                          overflow: "hidden",
+                          background: "#fff",
+                          ...scrollableListStyle,
+                          maxHeight: 520,
+                        }
+                  }
+                >
+                  {grouped[type].map((evidence) => (
+                    <div
+                      key={evidence.id}
+                      style={{
+                        border: viewMode === "grid" ? "1px solid #e5e7eb" : "none",
+                        borderBottom: viewMode === "list" ? "1px solid #f3f4f6" : undefined,
+                        borderRadius: viewMode === "grid" ? 8 : 0,
+                        padding: "0.85rem",
+                        background: "#fff",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.5rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start" }}>
+                        {renderPreview(evidence, 52)}
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "#1a1a2e" }}>
+                            {artifactDisplayTitle(evidence)}
+                          </div>
+                          <div style={{ fontSize: "0.75rem", color: "#6b7280", marginTop: "0.2rem" }}>
+                            {resolveTechniqueLabel(derivativeTechniqueId(evidence) || "técnica")}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: "0.75rem", color: "#374151", lineHeight: 1.4 }}>
+                        <div><strong>Procedimento:</strong> {derivativeProcedure(evidence)}</div>
+                        <div><strong>Origem:</strong> {renderParents(evidence)}</div>
+                        <div><strong>Job:</strong> {derivativeJobId(evidence).slice(0, 8)}…</div>
+                      </div>
+                      {renderActions(evidence)}
+                      {renderArtifactDetails(evidence)}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
+        </>
       )}
 
       {graphTarget && (
