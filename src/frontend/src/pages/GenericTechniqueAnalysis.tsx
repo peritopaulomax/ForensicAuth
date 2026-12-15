@@ -16,6 +16,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import api from "@/services/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 export interface GenericTechniqueAnalysisProps {
   /** Quando embutido em image-group (URL sem :techniqueId). */
@@ -84,6 +85,14 @@ export default function GenericTechniqueAnalysis({
   }, []);
 
   const manifest = useMemo(() => config?.artifactManifest ?? [], [config]);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    techniqueId,
+    evidenceId,
+    { ...params } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !techniqueId) return;

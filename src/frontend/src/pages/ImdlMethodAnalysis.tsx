@@ -20,6 +20,7 @@ import { getForensicTechniqueMeta, type ForensicTechniqueMeta } from "@/config/f
 import { useLocalizationMaskPreview } from "@/hooks/useLocalizationMaskPreview";
 import { revokeBlobUrl } from "@/utils/localizationMaskPreview";
 import api from "@/services/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ViewMode = "overlay" | "heatmap" | "mask" | "confidence";
 
@@ -144,6 +145,18 @@ export default function ImdlMethodAnalysis({ embedMethodId }: { embedMethodId?: 
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && canProcess),
+    "imdlbenco",
+    evidenceId,
+    {
+      method: effectiveMethodId,
+      threshold,
+      ...(effectiveMethodId === "mesorch" ? { mesorch_variant: mesorchVariant } : {}),
+    },
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !effectiveMethodId || !canProcess) return;

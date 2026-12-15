@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useImageGroupSession } from "@/context/ImageGroupSessionContext";
+import { useActiveAnalysis } from "@/context/ActiveAnalysisContext";
+import { evidenceDestinationUrl } from "@/lib/activeAnalysisStorage";
 
 /**
  * Evidência local (página dedicada) ou compartilhada (aba dentro do grupo de análise).
@@ -11,9 +13,17 @@ export function useGroupAwareEvidence(
 ) {
   const groupSession = useImageGroupSession();
   const embedded = groupSession != null;
+  const { requestAction, record, followEpoch } = useActiveAnalysis();
+  const handledFollowEpoch = useRef(followEpoch);
 
-  const [localEvidence, setLocalEvidence] = useState<string | null>(null);
-  const [localSource, setLocalSource] = useState<"original" | "derivative">("original");
+  const [localEvidence, setLocalEvidence] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    return new URLSearchParams(window.location.search).get("evidence");
+  });
+  const [localSource, setLocalSource] = useState<"original" | "derivative">(() => {
+    if (typeof window === "undefined") return "original";
+    return new URLSearchParams(window.location.search).get("source") === "derivative" ? "derivative" : "original";
+  });
 
   const evidenceId = embedded ? groupSession.evidenceId : localEvidence;
   const selectionSource = embedded ? groupSession.selectionSource : localSource;
@@ -31,20 +41,42 @@ export function useGroupAwareEvidence(
   const onSelectEvidence = useCallback(
     (id: string, source: "original" | "derivative" = "original") => {
       if (embedded) return;
-      setLocalEvidence(id);
-      setLocalSource(source);
-      applyEvidence(id, source);
+      const apply = () => {
+        setLocalEvidence(id);
+        setLocalSource(source);
+        applyEvidence(id, source);
+      };
+      if (evidenceId && evidenceId !== id) {
+        requestAction(apply, evidenceDestinationUrl(id, source));
+        return;
+      }
+      apply();
     },
-    [embedded, applyEvidence],
+    [embedded, applyEvidence, evidenceId, requestAction],
   );
 
   useEffect(() => {
     if (!embedded) {
-      setLocalEvidence(null);
-      setLocalSource("original");
+      const params = new URLSearchParams(window.location.search);
+      setLocalEvidence(params.get("evidence"));
+      setLocalSource(params.get("source") === "derivative" ? "derivative" : "original");
       appliedKeyRef.current = null;
     }
   }, [caseId, embedded]);
+
+  // Só ao reassumir (Voltar / Ver resultado): uma vez. Depois a troca de imagem fica livre.
+  useEffect(() => {
+    if (embedded) return;
+    if (followEpoch === handledFollowEpoch.current) return;
+    if (!record || record.saved || record.detached) return;
+    if (record.phase !== "running" && record.phase !== "completed") return;
+    if (record.pathname !== window.location.pathname) return;
+    handledFollowEpoch.current = followEpoch;
+    const source = new URLSearchParams(record.search || "").get("source") === "derivative" ? "derivative" : "original";
+    setLocalEvidence(record.evidenceId);
+    setLocalSource(source);
+    applyEvidence(record.evidenceId, source);
+  }, [embedded, followEpoch, record, applyEvidence]);
 
   return {
     embedded,

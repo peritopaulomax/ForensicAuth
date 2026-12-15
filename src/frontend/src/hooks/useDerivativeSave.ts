@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { saveDerivative } from "@/services/evidence";
+import { useActiveAnalysis } from "@/context/ActiveAnalysisContext";
 import type { SaveDerivativeResult } from "@/services/evidence";
 
 export interface DerivativeSaveMessage {
@@ -13,6 +14,7 @@ export interface UseDerivativeSaveOptions {
 }
 
 export function useDerivativeSave(options?: UseDerivativeSaveOptions) {
+  const { markSaved } = useActiveAnalysis();
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<DerivativeSaveMessage | null>(null);
 
@@ -52,6 +54,7 @@ export function useDerivativeSave(options?: UseDerivativeSaveOptions) {
           type: "ok",
           text: formatSuccess(result, label),
         });
+        markSaved();
         return true;
       } catch (err: unknown) {
         const msg =
@@ -63,7 +66,7 @@ export function useDerivativeSave(options?: UseDerivativeSaveOptions) {
         setSaving(false);
       }
     },
-    [formatSuccess]
+    [formatSuccess, markSaved]
   );
 
   const clearMessage = useCallback(() => {

@@ -6,6 +6,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ClipRow = {
   start_frame: number;
@@ -58,6 +59,14 @@ export default function TruVilAnalysis() {
   );
 
   const videoUrl = useVideoEvidenceUrl(evidenceId);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "truvil",
+    evidenceId,
+    { ...PARAMS } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

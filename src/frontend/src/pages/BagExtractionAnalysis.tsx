@@ -7,6 +7,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 export default function BagExtractionAnalysis() {
   const { caseId } = useParams<{ caseId: string }>();
@@ -39,6 +40,14 @@ export default function BagExtractionAnalysis() {
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "bag_extraction",
+    evidenceId,
+    { diff_thresh: diffThresh, ac } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId) return;

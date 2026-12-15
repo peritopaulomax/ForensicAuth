@@ -6,6 +6,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type MoeFfdReport = {
   label: string;
@@ -62,6 +63,14 @@ export default function MoeFfdAnalysis() {
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "moe_ffd",
+    evidenceId,
+    { threshold } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

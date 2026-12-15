@@ -15,3 +15,8 @@ export async function getJob(jobId: string): Promise<AnalysisJob> {
   const response = await api.get<AnalysisJob>(`/analysis/jobs/${jobId}`);
   return response.data;
 }
+
+export async function cancelAnalysisJob(jobId: string): Promise<{ job_id: string; status: string }> {
+  const response = await api.post<{ job_id: string; status: string }>(`/analysis/${jobId}/cancel`);
+  return response.data;
+}

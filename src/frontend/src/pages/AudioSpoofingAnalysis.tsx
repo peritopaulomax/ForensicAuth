@@ -30,6 +30,7 @@ import {
 } from "@/config/audioReferenceAugmentations";
 import { getEvidenceFileUrl } from "@/services/evidence";
 import api from "@/services/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type AudioSpoofingDetectorId = "df_arena_1b" | "sls_xlsr" | "wedefense_wavlm_mhfa" | "tfcl_xlsr";
 
@@ -529,6 +530,23 @@ export default function AudioSpoofingAnalysis() {
     setReferenceLrDistributionUrl(null);
     setReferenceLrIdentityUrl(null);
   }, []);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "audio_spoofing_detection",
+    evidenceId,
+    {
+          window_seconds: 4.0,
+          selected_analyses: selectedDetectors,
+          reference_lr_enabled: true,
+          reference_population: referencePayload,
+          meta_classifier: metaClassifier,
+          use_augmented_reference: useAugmentedReference,
+          reference_augmentations: selectedAugmentations,
+          use_latent_typicality: useLatentTypicality,
+        } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   const process = useCallback(async () => {
     if (!evidenceId || !runtimeOk || selectedDetectors.length === 0 || !referenceSelectionValid) return;

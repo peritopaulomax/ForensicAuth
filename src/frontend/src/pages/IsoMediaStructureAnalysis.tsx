@@ -5,12 +5,14 @@ import { AnalysisPanel, MessageBox, ProcessButton } from "@/components/AnalysisP
 import MediaEvidenceSelector from "@/components/MediaEvidenceSelector";
 import { useForensicJob } from "@/hooks/useForensicJob";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
+import { useActiveAnalysis } from "@/context/ActiveAnalysisContext";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { listCaseEvidences } from "@/services/evidence";
 import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import type { Evidence } from "@/types/api";
 import { scrollableListStyle } from "@/styles/listHeights";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import {
   collectRootPaths,
   computeIsoBmffTreeDiff,
@@ -100,6 +102,7 @@ export default function IsoMediaStructureAnalysis() {
   const runtimeOk = runtimeStatus?.available ?? null;
   const runtimeReason = runtimeStatus?.reason || "";
   const { embedded } = useGroupAwareEvidence(caseId || "", () => {});
+  const { requestAction } = useActiveAnalysis();
 
   useEffect(() => {
     if (!caseId) return;
@@ -128,9 +131,19 @@ export default function IsoMediaStructureAnalysis() {
   }, [singleJob, leftJob, rightJob, clearMessage]);
 
   function switchViewMode(mode: ViewMode) {
-    setViewMode(mode);
-    clearResults();
+    requestAction(() => {
+      setViewMode(mode);
+      clearResults();
+    });
   }
+
+  useResumeStoredAnalysis(
+    Boolean(selectedId && runtimeOk === true),
+    "isomedia_parser",
+    selectedId,
+    {} as Record<string, unknown>,
+    () => { void processSingle(); },
+  );
 
   async function processSingle() {
     if (!selectedId || !runtimeOk) return;

@@ -9,6 +9,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import api from "@/services/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ChannelMode = "luminance" | "r" | "g" | "b" | "consolidated";
 
@@ -94,6 +95,17 @@ export default function ResamplingAnalysis() {
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "resampling",
+    evidenceId,
+    {
+      channel_mode: channelMode,
+      ...(polygon && polygon.length >= 3 ? { polygon: polygon.map((p) => [p.x, p.y]), polygon_complement: useComplement } : {}),
+    },
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

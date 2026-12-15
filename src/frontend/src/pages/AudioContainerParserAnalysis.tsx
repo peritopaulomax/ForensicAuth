@@ -7,6 +7,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { scrollableListStyle } from "@/styles/listHeights";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ParserTechnique = "mp3_parser" | "opus_parser";
 
@@ -47,6 +48,14 @@ export default function AudioContainerParserAnalysis({
   useEffect(() => {
     clearResults();
   }, [technique]);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    technique,
+    evidenceId,
+    {} as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || runtimeOk === false) return;

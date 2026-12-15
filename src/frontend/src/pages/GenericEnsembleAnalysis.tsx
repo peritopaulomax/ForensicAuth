@@ -32,6 +32,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import api from "@/services/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 export interface GenericEnsembleAnalysisProps {
   techniqueId?: string;
@@ -289,6 +290,25 @@ export default function GenericEnsembleAnalysis({
       return next;
     });
   }
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && techniqueId && runtimeOk === true),
+    techniqueId,
+    evidenceId,
+    {
+      ...params,
+      [selectedParam]: [...selected],
+      ...(calibrated ? {
+        reference_lr_enabled: true,
+        reference_population: referencePayload,
+        ...(lrCfg?.domain ? { reference_lr_domain: lrCfg.domain } : {}),
+        ...(lrCfg?.allowMetaClassifier !== false ? { meta_classifier: metaClassifier } : {}),
+        ...(lrCfg?.allowAugmented ? { use_augmented_reference: useAugmentedReference } : {}),
+        ...(lrCfg?.allowTypicality ? { use_latent_typicality: useLatentTypicality } : {}),
+      } : {}),
+    },
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !techniqueId || runtimeOk === false) return;

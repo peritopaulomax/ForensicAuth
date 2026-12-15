@@ -45,6 +45,7 @@ const TECHNIQUE: Record<AudioTab, string> = {
   ltas: "audio_ltas",
 };
 
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import {
   appendOverlayLayer,
   appendLtasOverlays,
@@ -474,6 +475,14 @@ export default function AudioForensicsHub({
         return base;
     }
   }
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    TECHNIQUE[tab],
+    evidenceId,
+    buildParams() as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process(fromAutoRefresh = false) {
     if (!evidenceId || !runtimeOk) return;

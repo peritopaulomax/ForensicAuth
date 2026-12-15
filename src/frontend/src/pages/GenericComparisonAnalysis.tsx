@@ -34,6 +34,7 @@ import {
 import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import type { Evidence } from "@/types/api";
 import { imageSelectorListMaxHeight } from "@/styles/listHeights";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 export interface GenericComparisonAnalysisProps {
   techniqueId?: string;
@@ -299,6 +300,20 @@ export default function GenericComparisonAnalysis({
     mode === "with_reference"
       ? selectedRefIds.size >= minReferences && selectedQuestIds.size >= minQuestioned
       : selectedQuestIds.size >= Math.max(2, minQuestioned);
+
+  useResumeStoredAnalysis(
+    Boolean(canProcess && runtimeOk === true && [...selectedQuestIds][0]),
+    techniqueId,
+    [...selectedQuestIds][0] ?? null,
+    {
+      ...params,
+      mode,
+      case_id: caseId,
+      questioned_evidence_ids: [...selectedQuestIds],
+      ...(mode === "with_reference" ? { reference_evidence_ids: [...selectedRefIds] } : {}),
+    },
+    () => { void process(); },
+  );
 
   async function process() {
     if (!caseId || !techniqueId || runtimeOk === false || !canProcess) return;

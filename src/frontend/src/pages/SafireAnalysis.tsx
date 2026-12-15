@@ -8,6 +8,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { useAuthStore } from "@/store/authStore";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type SafireMode = "binary" | "multi";
 type ViewMode = "heatmap" | "overlay" | "multi";
@@ -60,6 +61,18 @@ export default function SafireAnalysis() {
   if (userRole !== "admin") {
     return <Navigate to={caseId ? `/cases/${caseId}?tab=analises&media=imagem` : "/"} replace />;
   }
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "safire",
+    evidenceId,
+    {
+          mode,
+          cluster_type: clusterType,
+          kmeans_cluster_num: kmeansClusters,
+        } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

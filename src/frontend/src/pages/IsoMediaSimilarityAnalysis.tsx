@@ -21,6 +21,7 @@ import {
 import type { Evidence } from "@/types/api";
 import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import { imageSelectorListMaxHeight, prnuRefListMaxHeight, scrollableListStyle } from "@/styles/listHeights";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type TabMode = "with_reference" | "all_pairs";
 
@@ -234,6 +235,25 @@ export default function IsoMediaSimilarityAnalysis() {
       return next;
     });
   }
+
+  useResumeStoredAnalysis(
+    Boolean(runtimeOk === true && [...selectedQuestIds][0]),
+    "isomedia_compare",
+    [...selectedQuestIds][0] ?? null,
+    tab === "with_reference"
+      ? {
+          mode: "with_reference",
+          case_id: caseId,
+          reference_evidence_ids: [...selectedRefIds],
+          questioned_evidence_ids: [...selectedQuestIds],
+        }
+      : {
+          mode: "all_pairs",
+          case_id: caseId,
+          questioned_evidence_ids: [...selectedQuestIds],
+        },
+    () => { void process(); },
+  );
 
   async function process() {
     clearResults();

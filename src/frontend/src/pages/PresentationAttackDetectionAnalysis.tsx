@@ -6,6 +6,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type PadReport = {
   label: string;
@@ -60,6 +61,14 @@ export default function PresentationAttackDetectionAnalysis() {
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "presentation_attack_detection",
+    evidenceId,
+    { threshold } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

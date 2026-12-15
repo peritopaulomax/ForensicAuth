@@ -15,6 +15,8 @@ import {
 } from "@/config/imageAnalysisGroups";
 import { getTechniqueConfig } from "@/config/techniqueRegistry";
 import { ImageGroupSessionProvider } from "@/context/ImageGroupSessionContext";
+import { useActiveAnalysis } from "@/context/ActiveAnalysisContext";
+import { evidenceDestinationUrl, readActiveAnalysis } from "@/lib/activeAnalysisStorage";
 import { buildCaseAnalysesUrl } from "@/utils/caseAnalysisNav";
 import { getCase } from "@/services/cases";
 import { useAuthStore } from "@/store/authStore";
@@ -25,6 +27,8 @@ export default function ImageAnalysisGroupPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const userRole = useAuthStore((s) => s.user?.role);
+  const { requestAction, record, followEpoch } = useActiveAnalysis();
+  const handledFollowEpoch = useRef(followEpoch);
   const resolvedGroupId = groupId ? resolveImageGroupId(groupId) : undefined;
   const group = resolvedGroupId ? getImageAnalysisGroup(resolvedGroupId) : undefined;
 
@@ -73,6 +77,18 @@ export default function ImageAnalysisGroupPage() {
     setSelectionSource("original");
   }, [caseId, groupId]);
 
+  // Só ao reassumir (Voltar / Ver resultado): uma vez. Depois a troca de imagem fica livre.
+  useEffect(() => {
+    if (followEpoch === handledFollowEpoch.current) return;
+    if (!record || record.saved || record.detached) return;
+    if (record.phase !== "running" && record.phase !== "completed") return;
+    if (record.pathname !== window.location.pathname) return;
+    handledFollowEpoch.current = followEpoch;
+    const source = new URLSearchParams(record.search || "").get("source") === "derivative" ? "derivative" : "original";
+    setEvidenceId(record.evidenceId);
+    setSelectionSource(source);
+  }, [followEpoch, record]);
+
   useEffect(() => {
     if (!tabIds.length) return;
     if (!tabIds.includes(activeTab)) {
@@ -83,14 +99,31 @@ export default function ImageAnalysisGroupPage() {
   }, [activeTab, tabIds, searchParams, setSearchParams]);
 
   const onSelectEvidence = useCallback((id: string, source: "original" | "derivative") => {
-    setEvidenceId(id);
-    setSelectionSource(source);
-  }, []);
+    const apply = () => {
+      setEvidenceId(id);
+      setSelectionSource(source);
+    };
+    if (evidenceId && evidenceId !== id) {
+      requestAction(apply, evidenceDestinationUrl(id, source));
+      return;
+    }
+    apply();
+  }, [evidenceId, requestAction]);
 
   function handleEvidenceLoaded(originals: Evidence[], derivatives: Evidence[]) {
     if (autoSelectedRef.current) return;
     autoSelectedRef.current = true;
-    if (originals.length > 0) {
+    const requested = searchParams.get("evidence");
+    const requestedSource = searchParams.get("source") === "derivative" ? "derivative" : "original";
+    const stored = readActiveAnalysis();
+    const preferred =
+      requested ||
+      (stored?.phase === "running" && stored.pathname === window.location.pathname ? stored.evidenceId : null);
+    const pool = requestedSource === "derivative" ? [...derivatives, ...originals] : [...originals, ...derivatives];
+    const match = preferred ? pool.find((item) => item.id === preferred) : undefined;
+    if (match) {
+      onSelectEvidence(match.id, derivatives.some((item) => item.id === match.id) ? "derivative" : "original");
+    } else if (originals.length > 0) {
       onSelectEvidence(originals[0].id, "original");
     } else if (derivatives.length > 0) {
       onSelectEvidence(derivatives[0].id, "derivative");

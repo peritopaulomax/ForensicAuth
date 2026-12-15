@@ -29,6 +29,7 @@ import {
   SaveButton,
   smallButtonStyle,
 } from "@/components/LrReferencePanels";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import {
   SYNTHETIC_LR_POPULATION_DISCLAIMER_BODY,
   SYNTHETIC_LR_POPULATION_DISCLAIMER_STORAGE_KEY,
@@ -527,6 +528,23 @@ export default function SyntheticImageDetectionAnalysis() {
       setSavingFile(null);
     }
   }
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "synthetic_image_detection",
+    evidenceId,
+    {
+          generate_visuals: generateVisuals,
+          mode: generateVisuals ? "full" : "fast",
+          selected_analyses: selectedAnalyses,
+          reference_lr_enabled: true,
+          reference_population: referencePayload,
+          meta_classifier: metaClassifier,
+          use_augmented_reference: useAugmentedReference,
+          use_latent_typicality: useLatentTypicality,
+        } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk || selectedAnalyses.length === 0 || !referenceSelectionValid) {

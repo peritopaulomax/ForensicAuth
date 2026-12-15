@@ -11,6 +11,7 @@ import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { listCaseReferences, uploadReference } from "@/services/evidence";
 import api from "@/services/api";
 import type { Evidence } from "@/types/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import {
   DEFAULT_LIBJPEG_QUALITY,
   clampJpegQuality,
@@ -198,6 +199,23 @@ export default function DCTQuantization() {
       return null;
     }
   }
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "dct_quantization",
+    evidenceId,
+    {
+      mode,
+      ...(mode === "reference" ? { reference_evidence_id: referenceEvidenceId } : {}),
+      ...(mode === "custom" ? {
+        quantization_matrix: customMatrix,
+        ...(matrixQuality != null
+          ? { jpeg_quality: matrixQuality, quantization_matrix_source: `libjpeg_luma_q${matrixQuality}` }
+          : { quantization_matrix_source: "manual" }),
+      } : {}),
+    },
+    () => { void runDCT(); },
+  );
 
   async function runDCT() {
     if (!evidenceId || !canProcess() || runtimeOk === false) return;

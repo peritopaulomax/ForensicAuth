@@ -7,6 +7,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ViewMode = "ghost" | "metric";
 
@@ -75,6 +76,21 @@ export default function JpegGhostsAnalysis() {
     selectedQuality != null && qualityGhostUrls[String(selectedQuality)]
       ? qualityGhostUrls[String(selectedQuality)]
       : ghostUrl;
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "jpeg_ghosts",
+    evidenceId,
+    {
+          qmin,
+          qmax,
+          step,
+          block_size: blockSize,
+          neighborhood_k: neighborhoodK,
+          shift_search: shiftSearch,
+        } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

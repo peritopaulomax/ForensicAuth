@@ -8,6 +8,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type VideoMetaTab =
   | "overview"
@@ -112,6 +113,14 @@ export default function VideoMetadataAnalysis() {
       setActiveTab("overview");
     }
   }, [result, visibleTabs, activeTab]);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "video_metadata",
+    evidenceId,
+    {} as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || runtimeOk === false) return;

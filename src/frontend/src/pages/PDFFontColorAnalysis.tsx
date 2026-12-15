@@ -8,6 +8,7 @@ import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import api from "@/services/api";
 import { PDF_VIEWER_HEIGHT } from "@/styles/pdfViewer";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 export default function PDFFontColorAnalysis() {
   const { caseId } = useParams<{ caseId: string }>();
@@ -45,6 +46,14 @@ export default function PDFFontColorAnalysis() {
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "pdf_font_color_overlay",
+    evidenceId,
+    { opacity, by_subset: bySubset, mode } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

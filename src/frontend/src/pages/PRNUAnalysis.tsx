@@ -22,6 +22,7 @@ import {
 } from "@/services/prnu";
 import type { Evidence } from "@/types/api";
 import { prnuRefListMaxHeight, scrollableListStyle } from "@/styles/listHeights";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type PrnuMode = "full" | "cropped" | "scaled";
 
@@ -362,6 +363,23 @@ export default function PRNUAnalysis() {
     if (!currentJobId) return;
     await savePlot(currentJobId, "correlation_surface.html", "Superficie 3D PRNU");
   }
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "prnu",
+    evidenceId,
+    {
+          case_id: caseId,
+          fingerprint_id: selectedFingerprintId,
+          mode,
+          sigma: analysisSigma,
+          localized_map: localizedMap,
+          block_half: blockHalf,
+          overlap_k: overlapK,
+          localized_threshold: localizedThreshold,
+        } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !caseId || !selectedFingerprintId || !runtimeOk) return;

@@ -9,6 +9,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import api from "@/services/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ViewMode = "overlay" | "colored" | "mask";
 
@@ -80,6 +81,24 @@ export default function CopyMovePcaAnalysis() {
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "copy_move_pca",
+    evidenceId,
+    {
+      b,
+      n_comp: nComp,
+      nn,
+      q,
+      nf,
+      nd,
+      morph,
+      alpha_mask: alphaMask,
+      ...(useRoi && roiRect ? { region: [roiRect.x, roiRect.y, roiRect.width, roiRect.height] } : {}),
+    },
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

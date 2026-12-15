@@ -20,6 +20,8 @@ import {
 } from "@/config/mediaAnalysisGroups";
 import { getTechniqueConfig } from "@/config/techniqueRegistry";
 import { ImageGroupSessionProvider } from "@/context/ImageGroupSessionContext";
+import { useActiveAnalysis } from "@/context/ActiveAnalysisContext";
+import { evidenceDestinationUrl, readActiveAnalysis } from "@/lib/activeAnalysisStorage";
 import { buildCaseAnalysesUrl } from "@/utils/caseAnalysisNav";
 import { getCase } from "@/services/cases";
 import { listCaseEvidences } from "@/services/evidence";
@@ -63,6 +65,8 @@ export default function MediaAnalysisGroupPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const userRole = useAuthStore((s) => s.user?.role);
+  const { requestAction, record, followEpoch } = useActiveAnalysis();
+  const handledFollowEpoch = useRef(followEpoch);
   const media = isAnalysisMedia(mediaParam) ? mediaParam : undefined;
   const group = media && groupId ? getMediaAnalysisGroup(media, groupId) : undefined;
 
@@ -115,6 +119,18 @@ export default function MediaAnalysisGroupPage() {
     setSelectionSource("original");
   }, [caseId, groupId, media]);
 
+  // Só ao reassumir (Voltar / Ver resultado): uma vez. Depois a troca de imagem fica livre.
+  useEffect(() => {
+    if (followEpoch === handledFollowEpoch.current) return;
+    if (!record || record.saved || record.detached) return;
+    if (record.phase !== "running" && record.phase !== "completed") return;
+    if (record.pathname !== window.location.pathname) return;
+    handledFollowEpoch.current = followEpoch;
+    const source = new URLSearchParams(record.search || "").get("source") === "derivative" ? "derivative" : "original";
+    setEvidenceId(record.evidenceId);
+    setSelectionSource(source);
+  }, [followEpoch, record]);
+
   useEffect(() => {
     if (!tabIds.length) return;
     if (!tabIds.includes(activeTab)) {
@@ -133,20 +149,33 @@ export default function MediaAnalysisGroupPage() {
         const filtered = filterForensicAuthEvidences(evs).filter((e) => e.file_type === media);
         if (filtered.length > 0) {
           autoSelectedRef.current = true;
-          setEvidenceId(filtered[0].id);
-          setSelectionSource("original");
+          const requested = searchParams.get("evidence");
+          const stored = readActiveAnalysis();
+          const preferred =
+            requested ||
+            (stored?.phase === "running" && stored.pathname === window.location.pathname ? stored.evidenceId : null);
+          const match = preferred ? filtered.find((item) => item.id === preferred) : undefined;
+          setEvidenceId(match?.id ?? filtered[0].id);
+          setSelectionSource(searchParams.get("source") === "derivative" ? "derivative" : "original");
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [caseId, media]);
+  }, [caseId, media, searchParams]);
 
   const onSelectEvidence = useCallback((id: string, source: "original" | "derivative" = "original") => {
-    setEvidenceId(id);
-    setSelectionSource(source);
-  }, []);
+    const apply = () => {
+      setEvidenceId(id);
+      setSelectionSource(source);
+    };
+    if (evidenceId && evidenceId !== id) {
+      requestAction(apply, evidenceDestinationUrl(id, source));
+      return;
+    }
+    apply();
+  }, [evidenceId, requestAction]);
 
   function setActiveTab(tabId: string) {
     const next = new URLSearchParams(searchParams);

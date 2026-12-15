@@ -5,6 +5,7 @@ import { ForensicProgressBar, MessageBox } from "@/components/AnalysisPageShell"
 import SyncedImagePairViewer, { type SyncedImagePairViewerHandle } from "@/components/SyncedImagePairViewer";
 import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
+import { autorunHeld, clearAutorunHold, matchesResumeTarget, readActiveAnalysis } from "@/lib/activeAnalysisStorage";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { buildElaGainBlobUrl } from "@/utils/elaGainPreview";
@@ -242,6 +243,18 @@ export default function ELAAnalysis() {
 
   useEffect(() => {
     if (!evidenceId || !caseId) return;
+    const params = {
+      quality,
+      gain: 1.0,
+      discard_vertical: discardV,
+      discard_horizontal: discardH,
+      channel_mode: channelMode,
+    };
+    const stored = readActiveAnalysis();
+    const resumable = Boolean(
+      stored && matchesResumeTarget(stored, window.location.pathname, "ela", evidenceId, params),
+    );
+    if (autorunHeld() && !resumable) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       runELA();
@@ -313,7 +326,10 @@ export default function ELAAnalysis() {
                 name="channel_mode"
                 value={opt.value}
                 checked={channelMode === opt.value}
-                onChange={() => setChannelMode(opt.value)}
+                onChange={() => {
+                  clearAutorunHold();
+                  setChannelMode(opt.value);
+                }}
               />
               {opt.label}
             </label>
@@ -331,7 +347,10 @@ export default function ELAAnalysis() {
             min={50}
             max={100}
             value={quality}
-            onChange={(e) => setQuality(parseInt(e.target.value))}
+            onChange={(e) => {
+                  clearAutorunHold();
+                  setQuality(parseInt(e.target.value));
+                }}
             style={{ width: "100%" }}
           />
         </div>
@@ -361,7 +380,10 @@ export default function ELAAnalysis() {
             min={0}
             max={7}
             value={discardV}
-            onChange={(e) => setDiscardV(Math.min(7, Math.max(0, parseInt(e.target.value) || 0)))}
+            onChange={(e) => {
+                  clearAutorunHold();
+                  setDiscardV(Math.min(7, Math.max(0, parseInt(e.target.value) || 0)));
+                }}
             style={{
               width: "100%",
               padding: "0.4rem 0.6rem",
@@ -381,7 +403,10 @@ export default function ELAAnalysis() {
             min={0}
             max={7}
             value={discardH}
-            onChange={(e) => setDiscardH(Math.min(7, Math.max(0, parseInt(e.target.value) || 0)))}
+            onChange={(e) => {
+                  clearAutorunHold();
+                  setDiscardH(Math.min(7, Math.max(0, parseInt(e.target.value) || 0)));
+                }}
             style={{
               width: "100%",
               padding: "0.4rem 0.6rem",

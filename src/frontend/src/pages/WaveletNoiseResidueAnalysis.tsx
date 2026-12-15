@@ -9,6 +9,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import api from "@/services/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ViewMode = "overlay" | "colored" | "heatmap";
 
@@ -184,6 +185,18 @@ export default function WaveletNoiseResidueAnalysis() {
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "wavelet_noise_residue",
+    evidenceId,
+    {
+      levels_slider: levelsSlider,
+      order,
+      ...(useRoi && roiRect ? { region: [roiRect.x, roiRect.y, roiRect.width, roiRect.height] } : {}),
+    },
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

@@ -5,9 +5,12 @@ import SyncedImagePairViewer, { type SyncedImagePairViewerHandle } from "@/compo
 import AnalysisPageShell, { AnalysisPanel, MessageBox, ProcessButton } from "@/components/AnalysisPageShell";
 import { useForensicJob } from "@/hooks/useForensicJob";
 import { saveDerivative } from "@/services/evidence";
+import { useActiveAnalysis } from "@/context/ActiveAnalysisContext";
+import { evidenceDestinationUrl } from "@/lib/activeAnalysisStorage";
 import { useLocalizationMaskPreview } from "@/hooks/useLocalizationMaskPreview";
 import { revokeBlobUrl } from "@/utils/localizationMaskPreview";
 import api from "@/services/api";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type MethodTier = "native" | "ecosystem";
 type MethodStatus = "ready" | "weights_missing" | "vendor_missing" | "unavailable";
@@ -68,6 +71,7 @@ export default function ImdlBencoHub() {
   const viewerRef = useRef<SyncedImagePairViewerHandle>(null);
   const { running, currentJobId, result, error, progress, progressLabel, runAnalysis, fetchImage, reset } =
     useForensicJob();
+  const { requestAction, markSaved } = useActiveAnalysis();
 
   useEffect(() => {
     api
@@ -101,18 +105,25 @@ export default function ImdlBencoHub() {
     viewMode === "heatmap" ? "Heatmap IMDL-BenCo" : viewMode === "mask" ? "Mascara binaria" : "Overlay";
 
   function onSelectEvidence(id: string, source: "original" | "derivative") {
-    setSelectedEvidence(id);
-    setSelectionSource(source);
-    reset();
-    setInputUrl(`/api/v1/evidences/${id}/file`);
-    revokeBlobUrl(heatmapUrl);
-    revokeBlobUrl(scoreMapUrl);
-    revokeBlobUrl(overlayUrl);
-    setHeatmapUrl(null);
-    setScoreMapUrl(null);
-    setOverlayUrl(null);
-    setSaveMessage(null);
-    viewerRef.current?.resetZoom();
+    const apply = () => {
+      setSelectedEvidence(id);
+      setSelectionSource(source);
+      reset();
+      setInputUrl(`/api/v1/evidences/${id}/file`);
+      revokeBlobUrl(heatmapUrl);
+      revokeBlobUrl(scoreMapUrl);
+      revokeBlobUrl(overlayUrl);
+      setHeatmapUrl(null);
+      setScoreMapUrl(null);
+      setOverlayUrl(null);
+      setSaveMessage(null);
+      viewerRef.current?.resetZoom();
+    };
+    if (selectedEvidence && selectedEvidence !== id) {
+      requestAction(apply, evidenceDestinationUrl(id, source));
+      return;
+    }
+    apply();
   }
 
   useEffect(() => {
@@ -120,6 +131,18 @@ export default function ImdlBencoHub() {
     const ready = active.variants.find((v) => v.ready);
     setMesorchVariant(ready?.id ?? active.variants[0].id);
   }, [active?.id, active?.variants]);
+
+  useResumeStoredAnalysis(
+    Boolean(selectedEvidence && canProcess),
+    "imdlbenco",
+    selectedEvidence,
+    {
+      method: selectedMethod,
+      threshold,
+      ...(selectedMethod === "mesorch" ? { mesorch_variant: mesorchVariant } : {}),
+    },
+    () => { void process(); },
+  );
 
   async function process() {
     if (!selectedEvidence || !selectedMethod || !canProcess) return;
@@ -176,6 +199,7 @@ export default function ImdlBencoHub() {
         type: "ok",
         text: `${label} salvo. SHA-256: ${res.evidence.sha256.slice(0, 16)}…`,
       });
+      markSaved();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || "Erro ao salvar";

@@ -7,6 +7,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { AnalysisPanel, MessageBox, ProcessButton, formatInferenceDevice } from "@/components/AnalysisPageShell";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type VideoFactMode = "both" | "xfer" | "df";
 
@@ -233,6 +234,19 @@ export default function VideoFactAnalysis() {
       setChartUrls(charts);
     },
     [fetchImage, fetchResultJson]
+  );
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "videofact",
+    evidenceId,
+    {
+          mode,
+          max_num_samples: maxSamples,
+          sample_every: sampleEvery,
+          shuffle: false,
+        } as Record<string, unknown>,
+    () => { void process(); },
   );
 
   async function process() {

@@ -6,6 +6,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ViewMode = "vectors" | "colored" | "mask";
 
@@ -52,6 +53,23 @@ export default function PatchMatchAnalysis() {
 
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "patchmatch",
+    evidenceId,
+    {
+          p,
+          max_zrd: maxZrd,
+          min_dn: minDn,
+          n_rs_candidates: 5,
+          iterations,
+          min_region_size: minRegion,
+          zernike: true,
+          max_arrows: 400,
+        } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

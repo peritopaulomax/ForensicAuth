@@ -6,6 +6,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type FrameRow = { frame_idx: number; score: number; decision: string };
 
@@ -44,6 +45,14 @@ export default function LowResFakeVideoAnalysis() {
   );
 
   const videoUrl = useVideoEvidenceUrl(evidenceId);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "lowres_fake_video",
+    evidenceId,
+    { sample_every: 5, max_frames: 80 } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

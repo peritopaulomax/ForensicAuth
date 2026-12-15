@@ -6,6 +6,8 @@ import Login from "@/pages/Login";
 import FirstAccess from "@/pages/FirstAccess";
 import Users from "@/pages/Users";
 import AuthBootstrap from "@/components/AuthBootstrap";
+import AnalysisNavigationGuard from "@/components/AnalysisNavigationGuard";
+import { ActiveAnalysisProvider } from "@/context/ActiveAnalysisContext";
 import Cases from "@/pages/Cases";
 import Dashboard from "@/pages/Dashboard";
 import CaseForm from "@/pages/CaseForm";
@@ -32,6 +34,8 @@ function UnknownRouteRedirect() {
 function App() {
   return (
     <AuthBootstrap>
+      <ActiveAnalysisProvider>
+      <AnalysisNavigationGuard />
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/primeiro-acesso" element={<FirstAccess />} />
@@ -177,6 +181,7 @@ function App() {
         />
         <Route path="*" element={<UnknownRouteRedirect />} />
       </Routes>
+      </ActiveAnalysisProvider>
     </AuthBootstrap>
   );
 }

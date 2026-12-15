@@ -6,6 +6,7 @@ import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type ViewMode = "votes" | "forgery" | "overlay";
 
@@ -54,6 +55,14 @@ export default function ZeroGridAnalysis() {
       : viewMode === "forgery"
         ? "Mascara de falsificacao (hot)"
         : "Overlay na evidencia";
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "zero_grid",
+    evidenceId,
+    { include_simulation: includeSimulation, simulation_quality: 99 } as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || !runtimeOk) return;

@@ -27,6 +27,7 @@ import {
   type JpegComparePayload,
 } from "@/utils/jpegStructureCompare";
 import { parseJpegStructureMatrix, type JpegStructureMatrixPayload } from "@/utils/jpegStructureMatrix";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 export default function JpegStructureCompareAnalysis() {
   const { caseId } = useParams<{ caseId: string }>();
@@ -120,6 +121,25 @@ export default function JpegStructureCompareAnalysis() {
     setMatrixTab(tab);
     clearResults();
   }
+
+  useResumeStoredAnalysis(
+    Boolean(runtimeOk === true && selectedOrdered[0]),
+    "jpeg_structure_compare",
+    selectedOrdered[0]?.id ?? null,
+    matrixTab === "with_reference"
+      ? {
+          mode: "with_reference",
+          case_id: caseId,
+          reference_evidence_ids: [...selectedRefIds],
+          questioned_evidence_ids: selectedOrdered.map((e) => e.id),
+        }
+      : {
+          mode: "all_pairs",
+          case_id: caseId,
+          questioned_evidence_ids: selectedOrdered.map((e) => e.id),
+        },
+    () => { void calculate(); },
+  );
 
   async function calculate() {
     if (!caseId || runtimeOk === false) return;

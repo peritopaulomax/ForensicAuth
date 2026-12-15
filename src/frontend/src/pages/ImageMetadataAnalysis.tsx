@@ -17,6 +17,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import type { ForensicTechniqueMeta } from "@/config/forensicTechniqueMeta";
+import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
 type TabId = MetadataTabId;
 
@@ -183,6 +184,14 @@ export default function ImageMetadataAnalysis() {
       setActiveTab("overview");
     }
   }, [result, visibleTabs, activeTab]);
+
+  useResumeStoredAnalysis(
+    Boolean(evidenceId && runtimeOk === true),
+    "metadata",
+    evidenceId,
+    {} as Record<string, unknown>,
+    () => { void process(); },
+  );
 
   async function process() {
     if (!evidenceId || runtimeOk === false) return;
