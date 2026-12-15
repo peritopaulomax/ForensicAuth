@@ -67,11 +67,12 @@ class TestGpuInference:
             resolve.return_value = MagicMock(type="cuda")
             with patch("core.gpu_inference.release_gpu_memory"):
                 with patch("core.gpu_inference.purge_foreign_gpu_model_caches"):
-                    result, device = run_with_device_fallback(run_fn)
+                    result, device = run_with_device_fallback(run_fn, allow_cpu_fallback=True)
 
         assert result == "ok"
         assert device.type == "cpu"
-        assert calls == ["cuda", "cpu"]
+        # Politica atual: 1o OOM -> purge + retry na mesma GPU; 2o OOM -> CPU (se permitido).
+        assert calls == ["cuda", "cuda", "cpu"]
 
     def test_run_with_device_fallback_calls_on_before_cpu_fallback(self):
         from core.gpu_inference import run_with_device_fallback
@@ -89,6 +90,7 @@ class TestGpuInference:
                 result, device = run_with_device_fallback(
                     run_fn,
                     on_before_cpu_fallback=oom_messages.append,
+                    allow_cpu_fallback=True,
                 )
 
         assert result == "ok"

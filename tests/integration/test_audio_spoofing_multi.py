@@ -137,6 +137,7 @@ class TestAudioSpoofingMultiDetectorIntegration:
         assert "embedding" in result
         assert int(result["embedding_dim"]) == int(result["embedding"].shape[0])
 
+    @pytest.mark.weights  # exige fairseq/SLS vendorizado (sls_xlsr) instalado
     def test_post_analysis_job_multi_detector_mocked(
         self, client, auth_headers, db_session, sample_case, test_user, short_wav, monkeypatch
     ):

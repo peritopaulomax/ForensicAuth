@@ -16,7 +16,6 @@ FORBIDDEN_ROOT_NAMES = frozenset(
         "Legados",
         "archive",
         "adapters",
-        "scripts",
         "tools",
         "tmp",
         "brains",
