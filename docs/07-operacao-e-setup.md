@@ -99,9 +99,9 @@ Sem Redis saudável, enfileiramento em produção falha.
 Tasks GPU usam até 3 retries em condições como lock/VRAM/OOM, com backoff. O
 worker usa `acks_late` e rejeita task quando o processo morre. Não existe DLQ
 (dead-letter queue) dedicada: depois dos retries, a falha precisa ser
-investigada nos logs e no estado do job. Também não há cancelamento HTTP.
+investigada nos logs e no estado do job. Cancelamento: `POST /api/v1/analysis/{job_id}/cancel`. Job `pending` passa a `cancelled` na hora e a task Celery é revogada sem matar o worker. Job `running` só recebe o pedido; o worker interrompe no próximo relatório de progresso. Não use `terminate=True` em worker GPU.
 
-Observar fila GPU: `GET /api/v1/analysis/gpu-queue`.
+Observar fila GPU: `GET /api/v1/analysis/gpu-queue`. Com `job_id`, a consulta exige acesso ao caso do job. Leitura de status, resultado e arquivos de prévia também exige esse acesso.
 
 Worker remoto: [`deploy/WORKER-REMOTE.md`](deploy/WORKER-REMOTE.md).
 

@@ -28,7 +28,8 @@ from services.case_access import (
     assert_case_not_closed,
     get_accessible_evidence,
 )
-from services.job_runner import run_job_in_background
+from services.case_access import get_accessible_job
+from services.job_runner import revoke_celery_task, run_job_in_background
 from services.job_service import JobService, build_job_result_dir
 
 router = APIRouter()
@@ -276,7 +277,8 @@ def submit_job(
         user_id=current_user.id,
     )
 
-    run_job_in_background(job.id)
+    if not getattr(job, "reused_submission", False):
+        run_job_in_background(job.id)
     db.refresh(job)
 
     return {
@@ -297,9 +299,35 @@ def get_gpu_queue(
     """Pending GPU jobs count and optional queue position for a job."""
     from services.gpu_queue_service import gpu_queue_snapshot, gpu_wait_message
 
+    if job_id is not None:
+        get_accessible_job(db, job_id, current_user)
     snap = gpu_queue_snapshot(db, job_id=job_id)
     snap["gpu_queue_message"] = gpu_wait_message(snap)
     return snap
+
+
+@router.post("/analysis/{job_id}/cancel")
+def cancel_job(
+    job_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Cancel a pending job immediately, or request cooperative stop of a running job."""
+    from services.case_access import CaseAccessError, assert_can_edit_case
+
+    try:
+        job = get_accessible_job(db, job_id, current_user)
+    except CaseAccessError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    assert_can_edit_case(db, job.evidence.case, current_user)
+    service = JobService(db)
+    job = service.cancel_job(job_id)
+    revoke_celery_task(job.id)
+    return {
+        "job_id": str(job.id),
+        "status": job.status,
+        "progress_message": job.progress_message or "",
+    }
 
 
 @router.get("/analysis/{job_id}", response_model=JobResponse)
@@ -310,7 +338,7 @@ def get_job(
 ):
     """Get job metadata by ID."""
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
     return _serialize_job(job, db)
 
 
@@ -322,7 +350,7 @@ def get_job_result(
 ):
     """Get job result JSON metadata. Returns 409 if job is not completed."""
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
 
     if job.status != "completed":
         raise HTTPException(
@@ -354,7 +382,7 @@ def reproduce_analysis_job(
 ):
     """Re-execute a completed job and compare canonical artifact SHA-256."""
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
     evidence = get_accessible_evidence(db, job.evidence_id, current_user)
     if not evidence:
         raise HTTPException(
@@ -373,7 +401,7 @@ def get_job_result_file(
 ):
     """Serve a result file (image, json, etc.) from the job result directory."""
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
 
     if job.status != "completed":
         raise HTTPException(
@@ -423,7 +451,7 @@ def get_spectrogram_display_data(
 ):
     """Grade decimada do espectrograma (JSON) para re-renderizar paleta no cliente sem recomputar STFT."""
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
 
     if job.status != "completed":
         raise HTTPException(
@@ -455,7 +483,7 @@ def get_audio_plot_data(
 ):
     """Tracos Plotly serializados para sobreposicao (reter dados para comparacao)."""
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
 
     if job.status != "completed":
         raise HTTPException(
@@ -487,7 +515,7 @@ async def upload_spectrogram_snapshot(
 ):
     """Recebe PNG do grafico atual (paleta/decimacao do cliente) para salvar como derivado."""
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
 
     if job.status != "completed":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Job ainda nao completado")
@@ -533,7 +561,7 @@ async def upload_plot_snapshot(
         )
 
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
 
     if job.status != "completed":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Job ainda nao completado")
@@ -576,7 +604,7 @@ def preview_wavelet_noise_residue(
 ):
     """Re-apply blocksize/threshold post-processing from cached DWT coefficients (no new DWT)."""
     service = JobService(db)
-    job = service.get_job(job_id)
+    job = get_accessible_job(db, job_id, current_user)
     evidence = get_accessible_evidence(db, job.evidence_id, current_user)
     if not evidence:
         raise HTTPException(

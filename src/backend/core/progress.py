@@ -58,6 +58,11 @@ class JobProgressReporter:
         job = self.db.query(AnalysisJob).filter(AnalysisJob.id == self.job_id).first()
         if job is None:
             return
+        self.db.refresh(job)
+        from core.job_cancel import JobCancelled, cancel_requested
+
+        if cancel_requested(job):
+            raise JobCancelled("Analise cancelada")
         job.progress = percent
         job.progress_message = message
         self.db.commit()

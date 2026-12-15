@@ -84,7 +84,10 @@ sequenceDiagram
   P-->>W: artefatos / métricas
   W-->>JS: job completed + hashes
   UI->>EP: GET /analysis/{id}
+  UI->>EP: POST /analysis/{id}/cancel
 ```
+
+Sair da tela não encerra o job sozinho. O cliente mantém o job recuperável, retoma o acompanhamento ao voltar à mesma análise e pode cancelar de forma cooperativa. Submissão equivalente em andamento reutiliza o job existente. Leitura por `job_id` exige acesso ao caso. A prévia em `RESULTS_DIR` continua descartável até o perito salvar o derivado.
 
 ## Riscos arquiteturais (resumo)
 
@@ -93,7 +96,7 @@ sequenceDiagram
 | Worker GPU ausente | Alto | Monitorar fila; Compose GPU |
 | Redis down | Alto | Detectar falha de dispatch; restaurar broker/workers |
 | Alterar `forensics/`/`vendor/` | Crítico | Teste de equivalência + aprovação |
-| ACL ausente em rota por `job_id` | Crítico | `get_accessible_job` em toda a superfície + teste com dois peritos |
+| ACL ausente em rota por `job_id` | Crítico | `get_accessible_job` nas rotas de status, resultado, arquivo e cancelamento; teste com dois peritos |
 | Custódia mutável no PostgreSQL | Crítico | Trigger/REVOKE no banco + teste de `UPDATE` negado |
 | DB e filesystem fora de sincronia | Alto | Backup/restore conjunto + verificação forense |
 | Template de produção incompleto | Alto | Completar env, validar Compose e executar smoke antes de dados reais |

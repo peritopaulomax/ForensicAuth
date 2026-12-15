@@ -104,8 +104,10 @@ flowchart TB
   J --> K
   K --> L[plugin.analyze]
   L --> M[artefatos em RESULTS_DIR]
-  M --> N[job completed/failed]
+  M --> N[job completed/failed/cancelled]
 ```
+
+Submissão: se o mesmo usuário já tem job `pending` ou `running` para a mesma evidência, técnica e parâmetros, `POST /analysis` devolve esse job e não publica outra task. Leitura de status, resultado e arquivos de prévia usa `get_accessible_job`: quem não acessa o caso recebe 404. Cancelamento: `POST /analysis/{job_id}/cancel` exige acesso de edição ao caso. `pending` vira `cancelled` e a task Celery é revogada com `terminate=False`. `running` grava `cancel_requested` no manifesto; `JobProgressReporter` e o fim de `run_job` interrompem antes de gravar a prévia. Status finais: `completed`, `failed`, `cancelled`.
 
 Arquivos-chave:
 

@@ -11,12 +11,21 @@ Orquestrar a execucao assincrona de tarefas forenses usando Celery, com gerencia
 - `POST /api/v1/analysis`
   - Entrada: `{evidence_id: UUID, technique: str, parameters: dict}`
   - Saida: `{job_id: UUID, status: str, message: str}`
+  - Se já existe job `pending` ou `running` do mesmo usuário, evidência, técnica e parâmetros, devolve esse job e não enfileira outro
   - Erros: 404 (evidencia nao existe), 422 (tecnica invalida ou parametros invalidos)
+
+- `POST /api/v1/analysis/{job_id}/cancel`
+  - Entrada: `job_id: UUID`
+  - Saida: `{job_id, status, progress_message}`
+  - `pending` → `cancelled` imediatamente; `running` → pedido cooperativo
+  - Erros: 404 (sem acesso), 403 (sem edição), 409 (job já encerrado)
 
 - `GET /api/v1/analysis/{job_id}`
   - Entrada: `job_id: UUID`
   - Saida: `{id: UUID, evidence_id: UUID, technique: str, status: str, parameters: dict, result: dict | null, error_message: str | null, started_at: datetime | null, completed_at: datetime | null}`
-  - Erros: 404 (job nao existe)
+  - Erros: 404 (job nao existe ou sem acesso ao caso)
+
+O mesmo controle de acesso vale para resultado, arquivo de prévia e demais rotas por `job_id`.
 
 - `GET /api/v1/analysis/{job_id}/result`
   - Entrada: `job_id: UUID`

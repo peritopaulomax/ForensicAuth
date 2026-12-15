@@ -8,6 +8,7 @@ import uuid
 
 from app.config import get_settings
 from app.database import SessionLocal
+from sqlalchemy.orm.attributes import flag_modified
 from core.gpu_inference import ML_GPU_TECHNIQUES, ml_gpu_job_slot
 from core.job_dispatch import queue_for_technique
 from services.job_service import JobService
@@ -20,6 +21,47 @@ def _uses_celery_backend() -> bool:
     return "sqlite" not in settings.DATABASE_URL.lower()
 
 
+def _record_celery_task_id(job_id: uuid.UUID, task_id: str | None) -> None:
+    if not task_id:
+        return
+    db = SessionLocal()
+    try:
+        service = JobService(db)
+        job = service.get_job(job_id)
+        manifest = dict(job.runtime_manifest or {})
+        manifest["celery_task_id"] = task_id
+        job.runtime_manifest = manifest
+        flag_modified(job, "runtime_manifest")
+        db.commit()
+    except Exception:
+        logger.exception("Falha ao registrar celery_task_id para job %s", job_id)
+        db.rollback()
+    finally:
+        db.close()
+
+
+def revoke_celery_task(job_id: uuid.UUID) -> None:
+    """Drop a queued Celery task. Does not kill a worker already executing the job."""
+    db = SessionLocal()
+    task_id = None
+    try:
+        job = JobService(db).get_job(job_id)
+        manifest = job.runtime_manifest if isinstance(job.runtime_manifest, dict) else {}
+        task_id = manifest.get("celery_task_id")
+    except Exception:
+        logger.exception("Falha ao ler celery_task_id do job %s", job_id)
+    finally:
+        db.close()
+    if not task_id:
+        return
+    try:
+        from app.celery_app import celery_app
+
+        celery_app.control.revoke(str(task_id), terminate=False)
+    except Exception:
+        logger.exception("Falha ao revogar task Celery %s do job %s", task_id, job_id)
+
+
 def _record_dispatch_queue(job_id: uuid.UUID, queue: str) -> None:
     db = SessionLocal()
     try:
@@ -28,6 +70,7 @@ def _record_dispatch_queue(job_id: uuid.UUID, queue: str) -> None:
         manifest = dict(job.runtime_manifest or {})
         manifest["dispatch_queue"] = queue
         job.runtime_manifest = manifest
+        flag_modified(job, "runtime_manifest")
         db.commit()
     except Exception:
         logger.exception("Falha ao registrar dispatch_queue para job %s", job_id)
@@ -67,7 +110,8 @@ def run_job_in_background(job_id: uuid.UUID) -> None:
                 if technique in ML_GPU_TECHNIQUES
                 else run_forensic_analysis_cpu
             )
-            task.apply_async(args=[jid], queue=queue)
+            async_result = task.apply_async(args=[jid], queue=queue)
+            _record_celery_task_id(job_id, async_result.id)
             logger.info(
                 "Job %s enfileirado em %s (tecnica=%s) em %.2fs",
                 jid, queue, technique, time.monotonic() - t0,

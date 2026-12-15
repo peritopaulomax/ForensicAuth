@@ -130,6 +130,16 @@ class JobService:
                 detail=f"Parametros invalidos: {msg}",
             )
 
+        existing = self._find_active_duplicate(
+            evidence_id=evidence_id,
+            technique=technique,
+            parameters=resolved_parameters,
+            user_id=user_id,
+        )
+        if existing is not None:
+            existing.reused_submission = True
+            return existing
+
         job = AnalysisJob(
             id=uuid.uuid4(),
             evidence_id=evidence_id,
@@ -141,8 +151,37 @@ class JobService:
         self.db.add(job)
         self.db.commit()
         self.db.refresh(job)
+        job.reused_submission = False
 
         return job
+
+    def _find_active_duplicate(
+        self,
+        evidence_id: uuid.UUID,
+        technique: str,
+        parameters: Dict[str, Any],
+        user_id: uuid.UUID,
+    ) -> Optional[AnalysisJob]:
+        """Return a pending/running job already submitted by this user for the same inputs."""
+        import json
+
+        wanted = json.dumps(parameters or {}, sort_keys=True, default=str)
+        candidates = (
+            self.db.query(AnalysisJob)
+            .filter(
+                AnalysisJob.evidence_id == evidence_id,
+                AnalysisJob.technique == technique,
+                AnalysisJob.created_by == user_id,
+                AnalysisJob.status.in_(("pending", "running")),
+            )
+            .order_by(AnalysisJob.created_at.desc())
+            .all()
+        )
+        for candidate in candidates:
+            current = json.dumps(candidate.parameters or {}, sort_keys=True, default=str)
+            if current == wanted:
+                return candidate
+        return None
 
     def get_job(self, job_id: uuid.UUID) -> AnalysisJob:
         """Retrieve a job by ID."""
@@ -226,7 +265,15 @@ class JobService:
             parameters = inject_progress(parameters, progress_reporter)
         if staging_dir is not None:
             parameters = inject_job_staging(parameters, staging_dir)
-        result = plugin.analyze(evidence_path, parameters)
+        from core.job_cancel import JobCancelled, cancel_requested
+
+        try:
+            result = plugin.analyze(evidence_path, parameters)
+        except JobCancelled:
+            raise
+        self.db.refresh(job)
+        if cancel_requested(job):
+            raise JobCancelled("Analise cancelada")
         if not result.get("success", True):
             raise RuntimeError(str(result.get("error", "Analise falhou")))
         return result
@@ -353,6 +400,16 @@ class JobService:
 
         t0 = time.monotonic()
         job = self.get_job(job_id)
+        from core.job_cancel import CANCELLED_STATUS, JobCancelled, cancel_requested
+
+        if cancel_requested(job):
+            job.status = CANCELLED_STATUS
+            job.progress_message = "Analise cancelada"
+            job.completed_at = datetime.now(timezone.utc)
+            self.db.commit()
+            self.db.refresh(job)
+            return job
+
         evidence = self.db.query(Evidence).filter(Evidence.id == job.evidence_id).first()
 
         reporter = JobProgressReporter(job.id, self.db)
@@ -385,6 +442,10 @@ class JobService:
             )
 
             reporter(88, "Salvando preview")
+
+            self.db.refresh(job)
+            if cancel_requested(job):
+                raise JobCancelled("Analise cancelada")
 
             stage_plugin_artifacts(result, result_dir)
             cleanup_ephemeral_artifact_sources(result, result_dir)
@@ -445,6 +506,15 @@ class JobService:
             )
             reporter(100, "Concluido")
 
+        except JobCancelled:
+            job.status = CANCELLED_STATUS
+            job.progress_message = "Analise cancelada"
+            job.error_message = "Analise cancelada pelo usuario"
+            job.completed_at = datetime.now(timezone.utc)
+            self.db.commit()
+            self.db.refresh(job)
+            return job
+
         except Exception as exc:
             from core.gpu_inference import GpuVramExhausted
 
@@ -474,5 +544,28 @@ class JobService:
             self.db.refresh(job)
             return job
 
+        self.db.refresh(job)
+        return job
+
+    def cancel_job(self, job_id: uuid.UUID) -> AnalysisJob:
+        """Request cancellation. Pending jobs stop immediately; running jobs stop at the next progress checkpoint."""
+        from core.job_cancel import CANCELLED_STATUS, mark_cancel_requested
+
+        job = self.get_job(job_id)
+        if job.status in ("completed", "failed", CANCELLED_STATUS):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Job ja encerrado",
+            )
+
+        mark_cancel_requested(job)
+        if job.status == "pending":
+            job.status = CANCELLED_STATUS
+            job.progress_message = "Analise cancelada"
+            job.error_message = "Analise cancelada pelo usuario"
+            job.completed_at = datetime.now(timezone.utc)
+        else:
+            job.progress_message = "Cancelamento solicitado"
+        self.db.commit()
         self.db.refresh(job)
         return job
