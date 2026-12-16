@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """
 Per-page semi-transparent rectangles over vector text spans, colored by PDF
-font resource. Default: distinct color per /BaseFont (including subset tag
-XXXXXX+Name). Use --by-family for one color per logical family name only.
+font key.
 
-Writes a copy PDF and a TXT legend mapping color (RGB + HEX) to each font.
+Key modes (via key_mode / by_subset):
+- family: span font family name
+- subset: /BaseFont including subset tag XXXXXX+Name
+- resource|object|class: content-stream resource name (see pdf_font_resource_overlay)
 
-Limitations:
+Writes a copy PDF and a TXT legend mapping color (RGB + HEX) to each key.
+Resource modes also emit a CSV (one row per text operator).
+
+Limitations (family/subset):
 - Only text visible to get_text("dict") (not raster images or exotic paths).
 - Subset mode matches spans to content-stream glyph boxes (Form XObjects included).
 - Embedding/subset lines in the legend use heuristics (extract_font + BaseFont).
@@ -570,6 +575,43 @@ def write_legend(
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def resolve_key_mode(
+    *,
+    mode: str = "font",
+    by_subset: bool = True,
+    key_mode: Optional[str] = None,
+) -> str:
+    """
+    Resolve modo efetivo de chave.
+
+    - mode=size → size
+    - key_mode explícito (family|subset|resource|object|class) tem prioridade
+    - senão by_subset True/False → subset/family
+    """
+    mode_l = (mode or "font").lower()
+    if mode_l == "size":
+        return "size"
+    if key_mode:
+        km = str(key_mode).lower().strip()
+        aliases = {
+            "familia": "family",
+            "family": "family",
+            "subset": "subset",
+            "recurso": "resource",
+            "resource": "resource",
+            "objeto": "object",
+            "object": "object",
+            "classe": "class",
+            "class": "class",
+        }
+        if km not in aliases:
+            raise ValueError(
+                "key_mode deve ser family|subset|resource|object|class"
+            )
+        return aliases[km]
+    return "subset" if by_subset else "family"
+
+
 def run_font_color_overlay(
     input_pdf: str | Path,
     output_pdf: str | Path,
@@ -577,13 +619,36 @@ def run_font_color_overlay(
     opacity: float = 0.42,
     by_subset: bool = True,
     mode: str = "font",
+    key_mode: Optional[str] = None,
+    resource_classes: Optional[List] = None,
+    csv_path: Optional[str | Path] = None,
+    include_invisible: bool = False,
 ) -> Dict[str, object]:
     """Gera PDF com overlay de fontes ou tamanhos e ficheiro de legenda (API para plugin)."""
+    effective = resolve_key_mode(mode=mode, by_subset=by_subset, key_mode=key_mode)
+    op = max(0.05, min(1.0, float(opacity)))
+
+    if effective in ("resource", "object", "class"):
+        from .pdf_font_resource_overlay import run_resource_overlay
+
+        out_csv = csv_path
+        if out_csv is None:
+            out_csv = Path(output_pdf).with_name("font_overlay.csv")
+        return run_resource_overlay(
+            input_pdf,
+            output_pdf,
+            legend_txt,
+            opacity=op,
+            key_mode=effective,
+            resource_classes=resource_classes,
+            csv_path=out_csv,
+            include_invisible=include_invisible,
+        )
+
     src = Path(input_pdf).expanduser().resolve()
     out_pdf = Path(output_pdf).expanduser().resolve()
     out_txt = Path(legend_txt).expanduser().resolve()
-    op = max(0.05, min(1.0, float(opacity)))
-    mode = (mode or "font").lower()
+    by_subset_eff = effective == "subset"
 
     doc = fitz.open(src)
     font_metrics_cache: Dict = {}
@@ -591,24 +656,28 @@ def run_font_color_overlay(
     sizes_in_order: List[float] = []
     n_rects = 0
     try:
-        if mode == "size":
+        if effective == "size":
             sizes_in_order = collect_font_sizes(doc)
             size_to_rgb255 = build_size_to_rgb255(sizes_in_order)
             n_rects = apply_size_overlays(doc, size_to_rgb255, op)
         else:
             glyph_cache: Optional[Dict[int, List[Tuple[fitz.Rect, str]]]] = None
-            if by_subset:
+            if by_subset_eff:
                 glyph_cache = build_glyph_runs_cache(doc, font_metrics_cache)
-            fonts_in_order = collect_font_order(doc, by_subset, font_metrics_cache, glyph_cache)
+            fonts_in_order = collect_font_order(
+                doc, by_subset_eff, font_metrics_cache, glyph_cache
+            )
             font_embed = build_font_embed_report(doc, fonts_in_order)
-            font_to_rgb255 = {name: _color_for_key(name, i) for i, name in enumerate(fonts_in_order)}
+            font_to_rgb255 = {
+                name: _color_for_key(name, i) for i, name in enumerate(fonts_in_order)
+            }
             font_key_to_num = build_font_key_to_legend_num(fonts_in_order)
             n_rects = apply_overlays(
                 doc,
                 font_to_rgb255,
                 font_key_to_num,
                 op,
-                by_subset,
+                by_subset_eff,
                 font_metrics_cache,
                 glyph_cache,
             )
@@ -617,11 +686,13 @@ def run_font_color_overlay(
     finally:
         doc.close()
 
-    if mode == "size":
+    if effective == "size":
         size_to_rgb255 = build_size_to_rgb255(sizes_in_order)
         write_size_legend(out_txt, sizes_in_order, size_to_rgb255, op, n_rects)
     else:
-        write_legend(out_txt, fonts_in_order, font_to_rgb255, font_embed, op, n_rects, by_subset)
+        write_legend(
+            out_txt, fonts_in_order, font_to_rgb255, font_embed, op, n_rects, by_subset_eff
+        )
 
     return {
         "fonts_count": len(fonts_in_order),
@@ -629,7 +700,7 @@ def run_font_color_overlay(
         "rectangles": n_rects,
         "fonts": fonts_in_order,
         "sizes": sizes_in_order,
-        "mode": "size" if mode == "size" else ("subset" if by_subset else "family"),
+        "mode": effective,
     }
 
 

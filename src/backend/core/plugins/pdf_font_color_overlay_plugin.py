@@ -1,4 +1,4 @@
-"""PDF font color overlay — retangulos por recurso de fonte."""
+"""PDF font color overlay — retangulos por familia, subset, recurso, objeto ou classe."""
 
 from __future__ import annotations
 
@@ -8,7 +8,10 @@ from typing import Any, Dict, Tuple
 
 from core.forensic_plugin import ForensicPlugin
 from core.job_staging import job_artifact_dir
-from forensics.pdf.pdf_font_color_overlay import run_font_color_overlay
+
+_VALID_KEY_MODES = frozenset(
+    {"family", "subset", "resource", "object", "class", "familia", "recurso", "objeto", "classe"}
+)
 
 
 class PDFFontColorOverlayPlugin(ForensicPlugin):
@@ -27,18 +30,51 @@ class PDFFontColorOverlayPlugin(ForensicPlugin):
         mode = str(parameters.get("mode", "font")).lower()
         if mode not in ("font", "size"):
             return False, "mode deve ser 'font' ou 'size'"
+        key_mode = parameters.get("key_mode")
+        if key_mode is not None and str(key_mode).lower().strip() not in _VALID_KEY_MODES:
+            return False, (
+                "key_mode deve ser family|subset|resource|object|class"
+            )
+        if mode == "size" and key_mode is not None:
+            # size é ortogonal; key_mode é ignorado
+            pass
+        classes = parameters.get("resource_classes")
+        if classes is not None and not isinstance(classes, (list, tuple)):
+            return False, "resource_classes deve ser lista de [regex, rótulo]"
         return True, ""
 
     def analyze(self, evidence_path: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
+        # Import lazy: evita KeyError no Celery se o worker tiver módulo antigo em cache
+        # no momento do discover_and_register.
+        from forensics.pdf.pdf_font_color_overlay import (
+            resolve_key_mode,
+            run_font_color_overlay,
+        )
+
         opacity = float(parameters.get("opacity", 0.42))
         by_subset = parameters.get("by_subset", False)
         if isinstance(by_subset, str):
             by_subset = by_subset.lower() not in ("0", "false", "no")
         mode = str(parameters.get("mode", "font")).lower()
+        key_mode = parameters.get("key_mode")
+        if key_mode is not None:
+            key_mode = str(key_mode).lower().strip()
+        resource_classes = parameters.get("resource_classes")
+        include_invisible = parameters.get("include_invisible", False)
+        if isinstance(include_invisible, str):
+            include_invisible = include_invisible.lower() not in ("0", "false", "no")
+
+        try:
+            effective = resolve_key_mode(
+                mode=mode, by_subset=bool(by_subset), key_mode=key_mode
+            )
+        except ValueError as exc:
+            return {"success": False, "error": str(exc), "adapter": self.name}
 
         tmpdir = job_artifact_dir(parameters, fallback_subdir="pdf_fontmap_tmp")
         out_pdf = tmpdir / "font_overlay.pdf"
         out_txt = tmpdir / "font_legend.txt"
+        out_csv = tmpdir / "font_overlay.csv"
         try:
             meta = run_font_color_overlay(
                 evidence_path,
@@ -47,9 +83,13 @@ class PDFFontColorOverlayPlugin(ForensicPlugin):
                 opacity=opacity,
                 by_subset=bool(by_subset),
                 mode=mode,
+                key_mode=key_mode,
+                resource_classes=resource_classes,
+                csv_path=out_csv if effective in ("resource", "object", "class") else None,
+                include_invisible=bool(include_invisible),
             )
             legend_text = out_txt.read_text(encoding="utf-8") if out_txt.exists() else ""
-            return {
+            result: Dict[str, Any] = {
                 "success": True,
                 "adapter": self.name,
                 "status": "completed",
@@ -62,7 +102,12 @@ class PDFFontColorOverlayPlugin(ForensicPlugin):
                 "fonts": meta.get("fonts"),
                 "sizes": meta.get("sizes"),
                 "mode": meta.get("mode"),
+                "warnings": meta.get("warnings") or [],
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
+            if meta.get("csv_path") and Path(str(meta["csv_path"])).exists():
+                result["overlay_csv_path"] = str(meta["csv_path"])
+                result["csv_rows"] = meta.get("csv_rows")
+            return result
         except Exception as exc:
             return {"success": False, "error": str(exc), "adapter": self.name}

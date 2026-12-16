@@ -10,11 +10,25 @@ import api from "@/services/api";
 import { PDF_VIEWER_HEIGHT } from "@/styles/pdfViewer";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
+type OverlayMode = "font" | "size";
+type KeyMode = "family" | "subset" | "resource" | "object" | "class";
+
+const KEY_MODE_HELP: Record<KeyMode, string> = {
+  family: "Uma cor por família de fonte (nome lógico do span).",
+  subset:
+    "Uma cor por /BaseFont completo (distingue tags de subset, ex.: ABCDEF+Arial vs GHIJKL+Arial).",
+  resource:
+    "Uma cor por recurso no content stream (Tf: TT0, C2_8…). Diferencia edições com o mesmo BaseFont.",
+  object: "Uma cor por objeto PDF do dicionário de fonte (útil quando nomes diferentes apontam ao mesmo objeto).",
+  class:
+    "Agrupa recursos por regex (padrão: C<n>_<n> = edição Acrobat; restante = Demais recursos).",
+};
+
 export default function PDFFontColorAnalysis() {
   const { caseId } = useParams<{ caseId: string }>();
   const [opacity, setOpacity] = useState(0.42);
-  const [bySubset, setBySubset] = useState(false);
-  const [mode, setMode] = useState<"font" | "size">("font");
+  const [keyMode, setKeyMode] = useState<KeyMode>("family");
+  const [mode, setMode] = useState<OverlayMode>("font");
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [, setLegend] = useState("");
   const { running, currentJobId, result, error, progress, progressLabel, runAnalysis, reset } =
@@ -47,11 +61,21 @@ export default function PDFFontColorAnalysis() {
   const { embedded, showEvidencePicker, evidenceId, selectionSource, onSelectEvidence } =
     useGroupAwareEvidence(caseId!, applyEvidence);
 
+  const analysisParams =
+    mode === "size"
+      ? ({ opacity, mode } as Record<string, unknown>)
+      : ({
+          opacity,
+          mode,
+          key_mode: keyMode,
+          by_subset: keyMode === "subset",
+        } as Record<string, unknown>);
+
   useResumeStoredAnalysis(
     Boolean(evidenceId && runtimeOk === true),
     "pdf_font_color_overlay",
     evidenceId,
-    { opacity, by_subset: bySubset, mode } as Record<string, unknown>,
+    analysisParams,
     () => { void process(); },
   );
 
@@ -64,7 +88,7 @@ export default function PDFFontColorAnalysis() {
       setPdfUrl(null);
     }
     try {
-      await runAnalysis(evidenceId, "pdf_font_color_overlay", { opacity, by_subset: bySubset, mode }, {
+      await runAnalysis(evidenceId, "pdf_font_color_overlay", analysisParams, {
         onArtifactsLoaded: async (jobId, jobResult) => {
           const res = await api.get(`/analysis/${jobId}/result/file?filename=font_overlay.pdf`, {
             responseType: "blob",
@@ -94,33 +118,12 @@ export default function PDFFontColorAnalysis() {
           style={{ width: "100%", maxWidth: 320 }}
         />
       </label>
-      <label
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "0.45rem",
-          marginTop: "0.75rem",
-          fontSize: "0.82rem",
-          cursor: "pointer",
-        }}
-      >
-        <input
-          type="checkbox"
-          checked={bySubset}
-          onChange={(e) => setBySubset(e.target.checked)}
-        />
-        Por subset (/BaseFont distinto por tag de subconjunto)
-      </label>
-      <p style={{ fontSize: "0.78rem", color: "#6b7280", margin: "0.35rem 0 0" }}>
-        Desmarcado (padrão): uma cor por família de fonte. Marcado: analisa o content stream e
-        distingue subsets (ex.: ABCDEF+Arial vs GHIJKL+Arial).
-      </p>
 
       <label style={{ display: "block", marginTop: "0.75rem", fontSize: "0.82rem" }}>
         Modo de overlay
         <select
           value={mode}
-          onChange={(e) => setMode(e.target.value as "font" | "size")}
+          onChange={(e) => setMode(e.target.value as OverlayMode)}
           style={{
             display: "block",
             width: "100%",
@@ -132,15 +135,48 @@ export default function PDFFontColorAnalysis() {
             background: "#fff",
           }}
         >
-          <option value="font">Por fonte (cor por recurso de fonte)</option>
+          <option value="font">Por fonte</option>
           <option value="size">Por tamanho (heatmap azul → vermelho)</option>
         </select>
       </label>
-      <p style={{ fontSize: "0.78rem", color: "#6b7280", margin: "0.35rem 0 0" }}>
-        {mode === "font"
-          ? "Cada fonte recebe uma cor distinta no PDF."
-          : "Cada tamanho de fonte recebe uma cor: azul (pequeno) → verde → amarelo → vermelho (grande)."}
-      </p>
+
+      {mode === "font" && (
+        <>
+          <label style={{ display: "block", marginTop: "0.75rem", fontSize: "0.82rem" }}>
+            Chave de coloração
+            <select
+              value={keyMode}
+              onChange={(e) => setKeyMode(e.target.value as KeyMode)}
+              style={{
+                display: "block",
+                width: "100%",
+                maxWidth: 320,
+                marginTop: "0.25rem",
+                padding: "0.35rem 0.5rem",
+                borderRadius: 6,
+                border: "1px solid #d1d5db",
+                background: "#fff",
+              }}
+            >
+              <option value="family">Por família</option>
+              <option value="subset">Por subset (/BaseFont)</option>
+              <option value="resource">Por recurso (Tf / Resources)</option>
+              <option value="object">Por objeto PDF</option>
+              <option value="class">Por classe (regex de recurso)</option>
+            </select>
+          </label>
+          <p style={{ fontSize: "0.78rem", color: "#6b7280", margin: "0.35rem 0 0" }}>
+            {KEY_MODE_HELP[keyMode]}
+          </p>
+        </>
+      )}
+
+      {mode === "size" && (
+        <p style={{ fontSize: "0.78rem", color: "#6b7280", margin: "0.35rem 0 0" }}>
+          Cada tamanho de fonte recebe uma cor: azul (pequeno) → verde → amarelo → vermelho (grande).
+        </p>
+      )}
+
       <div style={{ marginTop: "1rem" }}>
         <ProcessButton
           onClick={process}
@@ -153,6 +189,9 @@ export default function PDFFontColorAnalysis() {
       </div>
     </>
   );
+
+  const isResourceMode =
+    mode === "font" && (keyMode === "resource" || keyMode === "object" || keyMode === "class");
 
   const resultPanel = (
     <>
@@ -172,7 +211,8 @@ export default function PDFFontColorAnalysis() {
         <p style={{ fontSize: "0.82rem", color: "#374151", marginTop: 8 }}>
           {mode === "size"
             ? `${Number(result.sizes_count)} tamanhos · ${Number(result.rectangles)} realces`
-            : `${Number(result.fonts_count)} fontes · ${Number(result.rectangles)} realces`}
+            : `${Number(result.fonts_count)} chaves · ${Number(result.rectangles)} realces`}
+          {result.mode ? ` · modo ${String(result.mode)}` : ""}
         </p>
       )}
       {currentJobId && (
@@ -193,6 +233,16 @@ export default function PDFFontColorAnalysis() {
           >
             {saving ? "Salvando…" : "Salvar legenda TXT nos derivados"}
           </button>
+          {isResourceMode && (
+            <button
+              type="button"
+              onClick={() => save(currentJobId, "font_overlay.csv", "font_overlay_csv")}
+              disabled={!!saving}
+              style={btnPrimary}
+            >
+              {saving ? "Salvando…" : "Salvar CSV nos derivados"}
+            </button>
+          )}
         </div>
       )}
       {saveMessage && <MessageBox type={saveMessage.type} text={saveMessage.text} />}

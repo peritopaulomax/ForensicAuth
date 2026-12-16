@@ -44,6 +44,15 @@
   - Fontes do mesmo family compartilham cor
   - Diferente de modo "by_subset" (default)
 
+### TU-PDF-004b: PDF Font Overlay - Modo por recurso
+- **Parametros**: key_mode="resource" (também object|class)
+- **Entrada**: PDF sintético com TT0 e C2_8 no mesmo /BaseFont
+- **Verificacoes**:
+  - Duas chaves / duas cores (familia/subset colapsam numa)
+  - Legenda com alerta de BaseFont reutilizado
+  - CSV por operador; original intocado (SHA-256)
+  - Form XObject com escopo `pN/FormName:Recurso`
+
 ### TU-PDF-005: PDF TouchUp Scan - Deteccao de edicao
 - **Adapter**: `PDFTouchUpAdapter`
 - **Entrada**: `tests/fixtures/pdf/edited_touchup.pdf`

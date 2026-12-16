@@ -58,6 +58,7 @@ seaborn>=0.12.0
 
 # PDF Processing
 PyMuPDF>=1.23.0
+pikepdf>=9.0.0
 pdfminer.six>=20221105
 pypdf>=3.17.0
 pyHanko>=0.25.0

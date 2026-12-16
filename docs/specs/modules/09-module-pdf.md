@@ -9,7 +9,7 @@ Implementar adaptadores forenses para analise estrutural de documentos PDF, dete
 | Nome | Motor / pipeline | Biblioteca Sensivel | Usa GPU |
 |------|------------------|---------------------|---------|
 | `pdf_structure_metrics` / `pdf_structure_similarity` | Metricas e grafo estrutural | pypdf + pdfminer.six + networkx | Nao |
-| `pdf_font_color_overlay` | Overlay por fonte/cor | PyMuPDF (fitz) | Nao |
+| `pdf_font_color_overlay` | Overlay por fonte/cor (família, subset, recurso, objeto, classe) | PyMuPDF + pikepdf (modo recurso) | Nao |
 | `pdf_forensic_extract` | Extracao forense incremental (incl. deteccao TouchUp no scanner) | PyMuPDF + pypdf + pyHanko | Nao |
 
 `pdf_forensic_extract` extrai imagens embutidas, metadados (/Info + XMP), versoes incrementais (`%%EOF`) e assinaturas digitais via motor **pdfsig_forense** (PAdES/CAdES, enfase ICP-Brasil): digest/ByteRange, cadeia matematica (inclusive orfaos), DSS/VRI/LCR/OCSP, carimbos TSA, revisoes incrementais, nivel PAdES e relatório Markdown humanizado. Artefatos: `signatures_report.txt` (relatório), `signatures.json`, PEMs em `signatures/certs/`. Ancora recomendada: raiz oficial do ITI em `models/icpbrasil/` ou `PDF_SIG_TRUST_ANCHORS`; sem isso usa raiz do arquivo e marca circularidade. Nao substitui `validar.iti.gov.br`.
@@ -36,25 +36,30 @@ class PDFStructureAdapter(ForensicPlugin):
 
 ```python
 class PDFFontOverlayAdapter(ForensicPlugin):
-    name = "pdf_font_overlay"
+    name = "pdf_font_color_overlay"
     supported_types = ["pdf"]
     
     def validate_parameters(self, params: dict) -> tuple[bool, str]:
-        # opcional: mode ("by_subset" default, "by_family")
+        # mode: font|size; key_mode: family|subset|resource|object|class
+        # by_subset mantido por compatibilidade quando key_mode ausente
         return True, ""
         
     def analyze(self, evidence_path: str, parameters: dict) -> dict:
-        # 1. Abre PDF com PyMuPDF
-        # 2. Itera paginas e content streams (incluindo Form XObjects)
-        # 3. Mapeia cada span de texto ao seu /BaseFont
-        # 4. Diferencia subsets (tags de 6 chars) de embeddings completos
-        # 5. Gera paleta de cores distinta por fonte (Okabe-Ito + HSV)
-        # 6. Adiciona retangulos semi-transparentes sobre cada span (blend Multiply)
-        # 7. Insere numeros de legenda no canto superior-esquerdo
-        # 8. Exporta legenda TXT com: nome da fonte, RGB/HEX, embedding, tipo, tag subset
-        # Retorna: success, artifacts=[overlayed_pdf.pdf, legend.txt], metrics={font_count, embedded_count}
+        # Familia/subset: PyMuPDF get_text(dict) (+ glyph match no subset)
+        # Recurso/objeto/classe: instrumentacao RGB (pikepdf) + get_texttrace()
+        # Artefatos: font_overlay.pdf, font_legend.txt; CSV nos modos recurso*
         pass
 ```
+
+### Modos de chave (overlay por fonte)
+
+| Modo | Chave | Quando usar |
+|------|-------|-------------|
+| `family` | Nome de familia do span | Visao geral por familia logica |
+| `subset` | `/BaseFont` completo (com tag) | Distinguir subsets embutidos |
+| `resource` | `escopo:nome` do `Tf` | Separar edicoes com o **mesmo** BaseFont (ex.: TT0 vs C2_8) |
+| `object` | `obj N G` do dicionario | Ver aliases / objetos distintos |
+| `classe` | Regex sobre nome do recurso | Agrupar padroes (ex. Acrobat `C<n>_<n>`) |
 
 ## Dependencias de Outros Modulos
 
