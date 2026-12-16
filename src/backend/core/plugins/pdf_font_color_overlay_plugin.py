@@ -1,4 +1,4 @@
-"""PDF font color overlay — retangulos por familia, subset, recurso, objeto ou classe."""
+"""PDF overlay — por fonte (familia/subset/recurso/…), tamanho ou TouchUp."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from core.job_staging import job_artifact_dir
 _VALID_KEY_MODES = frozenset(
     {"family", "subset", "resource", "object", "class", "familia", "recurso", "objeto", "classe"}
 )
+_VALID_MODES = frozenset({"font", "size", "touchup", "touchup_textedit", "marcador"})
+_CSV_MODES = frozenset({"resource", "object", "class", "touchup"})
 
 
 class PDFFontColorOverlayPlugin(ForensicPlugin):
@@ -28,16 +30,13 @@ class PDFFontColorOverlayPlugin(ForensicPlugin):
         if not 0.05 <= op <= 1.0:
             return False, "opacity deve estar entre 0.05 e 1.0"
         mode = str(parameters.get("mode", "font")).lower()
-        if mode not in ("font", "size"):
-            return False, "mode deve ser 'font' ou 'size'"
+        if mode not in _VALID_MODES:
+            return False, "mode deve ser 'font', 'size' ou 'touchup'"
         key_mode = parameters.get("key_mode")
         if key_mode is not None and str(key_mode).lower().strip() not in _VALID_KEY_MODES:
             return False, (
                 "key_mode deve ser family|subset|resource|object|class"
             )
-        if mode == "size" and key_mode is not None:
-            # size é ortogonal; key_mode é ignorado
-            pass
         classes = parameters.get("resource_classes")
         if classes is not None and not isinstance(classes, (list, tuple)):
             return False, "resource_classes deve ser lista de [regex, rótulo]"
@@ -85,7 +84,7 @@ class PDFFontColorOverlayPlugin(ForensicPlugin):
                 mode=mode,
                 key_mode=key_mode,
                 resource_classes=resource_classes,
-                csv_path=out_csv if effective in ("resource", "object", "class") else None,
+                csv_path=out_csv if effective in _CSV_MODES else None,
                 include_invisible=bool(include_invisible),
             )
             legend_text = out_txt.read_text(encoding="utf-8") if out_txt.exists() else ""
@@ -98,6 +97,7 @@ class PDFFontColorOverlayPlugin(ForensicPlugin):
                 "legend_preview": legend_text[:4000],
                 "fonts_count": meta.get("fonts_count"),
                 "sizes_count": meta.get("sizes_count"),
+                "markers_count": meta.get("markers_count"),
                 "rectangles": meta.get("rectangles"),
                 "fonts": meta.get("fonts"),
                 "sizes": meta.get("sizes"),

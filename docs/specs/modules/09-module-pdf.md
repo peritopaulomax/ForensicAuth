@@ -9,7 +9,7 @@ Implementar adaptadores forenses para analise estrutural de documentos PDF, dete
 | Nome | Motor / pipeline | Biblioteca Sensivel | Usa GPU |
 |------|------------------|---------------------|---------|
 | `pdf_structure_metrics` / `pdf_structure_similarity` | Metricas e grafo estrutural | pypdf + pdfminer.six + networkx | Nao |
-| `pdf_font_color_overlay` | Overlay por fonte/cor (família, subset, recurso, objeto, classe) | PyMuPDF + pikepdf (modo recurso) | Nao |
+| `pdf_font_color_overlay` | Overlay por fonte/cor/tamanho/TouchUp | PyMuPDF + pikepdf (recurso/TouchUp) | Nao |
 | `pdf_forensic_extract` | Extracao forense incremental (incl. deteccao TouchUp no scanner) | PyMuPDF + pypdf + pyHanko | Nao |
 
 `pdf_forensic_extract` extrai imagens embutidas, metadados (/Info + XMP), versoes incrementais (`%%EOF`) e assinaturas digitais via motor **pdfsig_forense** (PAdES/CAdES, enfase ICP-Brasil): digest/ByteRange, cadeia matematica (inclusive orfaos), DSS/VRI/LCR/OCSP, carimbos TSA, revisoes incrementais, nivel PAdES e relatório Markdown humanizado. Artefatos: `signatures_report.txt` (relatório), `signatures.json`, PEMs em `signatures/certs/`. Ancora recomendada: raiz oficial do ITI em `models/icpbrasil/` ou `PDF_SIG_TRUST_ANCHORS`; sem isso usa raiz do arquivo e marca circularidade. Nao substitui `validar.iti.gov.br`.
@@ -60,6 +60,8 @@ class PDFFontOverlayAdapter(ForensicPlugin):
 | `resource` | `escopo:nome` do `Tf` | Separar edicoes com o **mesmo** BaseFont (ex.: TT0 vs C2_8) |
 | `object` | `obj N G` do dicionario | Ver aliases / objetos distintos |
 | `classe` | Regex sobre nome do recurso | Agrupar padroes (ex. Acrobat `C<n>_<n>`) |
+| `size` | Tamanho do span (pt) | Heatmap por tamanho de fonte |
+| `touchup` | Marcador `/TouchUp_TextEdit` | Destacar bloco/segmento editado no Acrobat |
 
 ## Dependencias de Outros Modulos
 

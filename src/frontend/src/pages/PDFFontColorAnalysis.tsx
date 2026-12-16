@@ -10,7 +10,7 @@ import api from "@/services/api";
 import { PDF_VIEWER_HEIGHT } from "@/styles/pdfViewer";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 
-type OverlayMode = "font" | "size";
+type OverlayMode = "font" | "size" | "touchup";
 type KeyMode = "family" | "subset" | "resource" | "object" | "class";
 
 const KEY_MODE_HELP: Record<KeyMode, string> = {
@@ -62,14 +62,14 @@ export default function PDFFontColorAnalysis() {
     useGroupAwareEvidence(caseId!, applyEvidence);
 
   const analysisParams =
-    mode === "size"
-      ? ({ opacity, mode } as Record<string, unknown>)
-      : ({
+    mode === "font"
+      ? ({
           opacity,
           mode,
           key_mode: keyMode,
           by_subset: keyMode === "subset",
-        } as Record<string, unknown>);
+        } as Record<string, unknown>)
+      : ({ opacity, mode } as Record<string, unknown>);
 
   useResumeStoredAnalysis(
     Boolean(evidenceId && runtimeOk === true),
@@ -137,6 +137,7 @@ export default function PDFFontColorAnalysis() {
         >
           <option value="font">Por fonte</option>
           <option value="size">Por tamanho (heatmap azul → vermelho)</option>
+          <option value="touchup">Por marcador TouchUp_TextEdit</option>
         </select>
       </label>
 
@@ -177,6 +178,13 @@ export default function PDFFontColorAnalysis() {
         </p>
       )}
 
+      {mode === "touchup" && (
+        <p style={{ fontSize: "0.78rem", color: "#6b7280", margin: "0.35rem 0 0" }}>
+          Caixas translúcidas sobre regiões ligadas a TouchUp_TextEdit: bloco (vermelho), segmento
+          (laranja) e fontes C&lt;n&gt;_&lt;n&gt; fora de segmento (roxo). O número no canto é o id do marcador.
+        </p>
+      )}
+
       <div style={{ marginTop: "1rem" }}>
         <ProcessButton
           onClick={process}
@@ -190,8 +198,20 @@ export default function PDFFontColorAnalysis() {
     </>
   );
 
-  const isResourceMode =
-    mode === "font" && (keyMode === "resource" || keyMode === "object" || keyMode === "class");
+  const showCsvSave =
+    mode === "touchup" ||
+    (mode === "font" && (keyMode === "resource" || keyMode === "object" || keyMode === "class"));
+
+  const resultSummary = (() => {
+    if (!result) return null;
+    if (mode === "size") {
+      return `${Number(result.sizes_count)} tamanhos · ${Number(result.rectangles)} realces`;
+    }
+    if (mode === "touchup") {
+      return `${Number(result.markers_count ?? result.fonts_count)} marcadores · ${Number(result.rectangles)} realces`;
+    }
+    return `${Number(result.fonts_count)} chaves · ${Number(result.rectangles)} realces`;
+  })();
 
   const resultPanel = (
     <>
@@ -209,9 +229,7 @@ export default function PDFFontColorAnalysis() {
       )}
       {result && (
         <p style={{ fontSize: "0.82rem", color: "#374151", marginTop: 8 }}>
-          {mode === "size"
-            ? `${Number(result.sizes_count)} tamanhos · ${Number(result.rectangles)} realces`
-            : `${Number(result.fonts_count)} chaves · ${Number(result.rectangles)} realces`}
+          {resultSummary}
           {result.mode ? ` · modo ${String(result.mode)}` : ""}
         </p>
       )}
@@ -233,7 +251,7 @@ export default function PDFFontColorAnalysis() {
           >
             {saving ? "Salvando…" : "Salvar legenda TXT nos derivados"}
           </button>
-          {isResourceMode && (
+          {showCsvSave && (
             <button
               type="button"
               onClick={() => save(currentJobId, "font_overlay.csv", "font_overlay_csv")}

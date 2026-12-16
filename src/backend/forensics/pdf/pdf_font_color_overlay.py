@@ -585,12 +585,15 @@ def resolve_key_mode(
     Resolve modo efetivo de chave.
 
     - mode=size → size
+    - mode=touchup → touchup (marcadores TouchUp_TextEdit)
     - key_mode explícito (family|subset|resource|object|class) tem prioridade
     - senão by_subset True/False → subset/family
     """
     mode_l = (mode or "font").lower()
     if mode_l == "size":
         return "size"
+    if mode_l in ("touchup", "touchup_textedit", "marcador"):
+        return "touchup"
     if key_mode:
         km = str(key_mode).lower().strip()
         aliases = {
@@ -624,9 +627,23 @@ def run_font_color_overlay(
     csv_path: Optional[str | Path] = None,
     include_invisible: bool = False,
 ) -> Dict[str, object]:
-    """Gera PDF com overlay de fontes ou tamanhos e ficheiro de legenda (API para plugin)."""
+    """Gera PDF com overlay de fontes, tamanhos ou TouchUp e ficheiro de legenda."""
     effective = resolve_key_mode(mode=mode, by_subset=by_subset, key_mode=key_mode)
     op = max(0.05, min(1.0, float(opacity)))
+
+    if effective == "touchup":
+        from .pdf_touchup_overlay import run_touchup_overlay
+
+        out_csv = csv_path
+        if out_csv is None:
+            out_csv = Path(output_pdf).with_name("font_overlay.csv")
+        return run_touchup_overlay(
+            input_pdf,
+            output_pdf,
+            legend_txt,
+            opacity=op,
+            csv_path=out_csv,
+        )
 
     if effective in ("resource", "object", "class"):
         from .pdf_font_resource_overlay import run_resource_overlay
