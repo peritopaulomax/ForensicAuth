@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import AppVersionLabel from "@/components/AppVersionLabel";
+import BrandIdentity from "@/components/brand/BrandIdentity";
 import { useAuthStore } from "@/store/authStore";
 import { login, offerToSavePassword } from "@/services/auth";
-import BrandIdentity from "@/components/brand/BrandIdentity";
 
 export default function Login() {
   const navigate = useNavigate();
@@ -71,6 +72,7 @@ export default function Login() {
         <p className="login-footer">
           <Link to="/primeiro-acesso">Primeiro acesso — criar senha</Link>
         </p>
+        <AppVersionLabel className="app-version app-version--login" />
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import AppVersionLabel from "@/components/AppVersionLabel";
 import BrandIdentity from "@/components/brand/BrandIdentity";
 import { useAuthStore } from "@/store/authStore";
 import { resolveContentWidth, useContentWidthMode, type ContentWidthMode } from "@/lib/contentWidth";
@@ -75,6 +76,9 @@ export default function Disposição({ children }: { children: React.ReactNode }
         </div>
       </nav>
       <main className={mainClass}>{children}</main>
+      <footer className="app-footer">
+        <AppVersionLabel className="app-version" />
+      </footer>
     </div>
   );
 }

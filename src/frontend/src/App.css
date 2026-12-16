@@ -231,6 +231,29 @@ body {
   padding-right: var(--content-padding-wide);
 }
 
+.app-footer {
+  flex-shrink: 0;
+  padding: 0.55rem 1.5rem 0.75rem;
+  text-align: center;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.app-version {
+  display: inline-block;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  color: #94a3b8;
+  min-height: 1em;
+}
+
+.app-version--login {
+  display: block;
+  margin-top: 1rem;
+  text-align: center;
+  color: #94a3b8;
+}
+
 /* Analysis pages */
 .analysis-page-shell {
   width: 100%;
