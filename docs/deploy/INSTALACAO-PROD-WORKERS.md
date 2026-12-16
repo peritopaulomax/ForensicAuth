@@ -1635,28 +1635,22 @@ Na UI ou via API autenticada, consulte a fila GPU documentada em `docs/07-operac
 
 ## 12. Atualizar o sistema depois
 
-### No GitHub → PROD-1
+As atualizações de produção seguem **tags Git `vX.Y.Z`** (nunca `git pull` solto), com backup prévio do banco e arquivamento da imagem Docker e do `pip freeze` dos workers GPU para reprodutibilidade.
+
+**Checklist completo (DEV → PROD-1 → PROD-2 + rollback):** **[ATUALIZACAO-PRODUCAO.md](ATUALIZACAO-PRODUCAO.md)**
+
+Resumo rápido nas máquinas de produção (substituindo `vX.Y.Z` pela tag publicada):
 
 ```bash
 cd /opt/forensicauth
-git pull
-docker compose -f docker-compose.prod.yml -f docker-compose.override.yml --env-file .env.production up -d --build
-# O nginx guarda o IP do app na subida: ao recriar o app, reinicie o frontend
-# para evitar 502 por IP obsoleto:
-docker restart forensicauth-frontend-prod
-sudo systemctl restart forensicauth-gpu-prod1-3090.service forensicauth-gpu-prod1-ada.service
+git fetch origin --tags
+git checkout vX.Y.Z
+git describe --tags --exact-match   # tem de imprimir vX.Y.Z
 ```
 
-### PROD-2 (código)
+Em seguida, siga os passos de rebuild Docker, reinício dos workers GPU (`systemd`) e arquivamento em [ATUALIZACAO-PRODUCAO.md](ATUALIZACAO-PRODUCAO.md).
 
-```bash
-cd /opt/forensicauth
-git pull
-# ou rsync a partir da PROD-1
-sudo systemctl restart forensicauth-gpu-prod2-3090.service forensicauth-gpu-prod2-ada.service
-```
-
-Se atualizar **pesos** na DEV, rode de novo o `rsync` de `models/` e `reference_data/` para a PROD-1 (a PROD-2 vê via NFS).
+Se atualizar **pesos** na DEV, preserve cópia dos arquivos anteriores antes de rodar o `rsync` de `models/` e `reference_data/` para a PROD-1 (a PROD-2 vê via NFS).
 
 ---
 

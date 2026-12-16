@@ -48,7 +48,7 @@ Manual pedagógico do sistema. Público: quem vai contribuir código ou operar a
 | Pasta | Público | Conteúdo |
 |-------|---------|----------|
 | [`public/`](public/) | Ops / peritos | Custódia, VCP, arquitetura |
-| [`deploy/`](deploy/) | SRE | Instalação produção, env, workers GPU remoto, migração GPU |
+| [`deploy/`](deploy/) | SRE | Instalação produção, [atualização de versão](deploy/ATUALIZACAO-PRODUCAO.md), env, workers GPU remoto, migração GPU |
 | [`developer/`](developer/) | Contribuidores | Visão, guia, scaffold de técnicas |
 | [`specs/`](specs/) | Devs / SDD | Overview e módulos |
 | [`references/`](references/) | Científico | Papers IMDL etc. |
