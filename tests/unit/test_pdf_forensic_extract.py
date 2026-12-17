@@ -9,6 +9,7 @@ import pytest
 from forensics.pdf.pdf_forensic_extract import (
     _is_valid_jpeg2000_stream,
     analyze_incremental_versions,
+    collect_metadata_text,
     find_eof_end_positions,
     is_linearized,
     run_pdf_forensic_extract,
@@ -84,6 +85,24 @@ def test_run_extract_pipeline(sample_pdf, tmp_path):
     assert "image_count" in out
     assert out.get("pdf_signed") is False
     assert out.get("signature_count") == 0
+
+
+def test_collect_metadata_trailer_is_readable_tree(sample_pdf):
+    text, structured = collect_metadata_text(sample_pdf)
+    assert "Trailer /Root → campos:" in text
+    assert "IndirectObject(" not in text
+    assert "{'/Count'" not in text
+    assert "/Type: /Catalog" in text
+    assert "Trailer /ID: [" in text
+    assert "hex:" in text
+    assert "trailer" in structured
+    root = structured["trailer"].get("/Root")
+    assert isinstance(root, dict)
+    pages = root.get("/Pages")
+    assert isinstance(pages, dict)
+    kids = pages.get("/Kids")
+    assert isinstance(kids, list)
+    assert kids and kids[0].endswith(" R")
 
 
 def test_is_valid_jpeg2000_stream_detects_encapsulated_formats():

@@ -29,6 +29,213 @@ def _sha256_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes())
 
 
+def _pdf_ref_label(obj: Any) -> str:
+    """Rótulo estável de referência indireta: '4 0 R'."""
+    return f"{getattr(obj, 'idnum', '?')} {getattr(obj, 'generation', 0)} R"
+
+
+def _pdf_string_raw_bytes(obj: Any) -> Optional[bytes]:
+    """Bytes crus de string PDF (preferindo original_bytes do pypdf)."""
+    raw = getattr(obj, "original_bytes", None)
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw)
+    if isinstance(obj, (bytes, bytearray)):
+        return bytes(obj)
+    return None
+
+
+def _pdf_string_is_binary(data: bytes) -> bool:
+    """Heurística: maioria de bytes de controle / não-texto → binário (ex.: /ID)."""
+    if not data:
+        return False
+    weird = sum(
+        1
+        for b in data
+        if (b < 0x20 and b not in (0x09, 0x0A, 0x0D)) or b == 0x7F
+    )
+    # Latin-1 (®, ©, acentos) é texto; só força hex se houver controles demais.
+    return (weird / len(data)) >= 0.15
+
+
+def _pdf_scalar_text(obj: Any, *, force_hex: bool = False) -> str:
+    """Escalares PDF legíveis; strings opacas (force_hex ou muito binárias) em hex:…"""
+    if obj is None:
+        return "null"
+    raw = _pdf_string_raw_bytes(obj)
+    type_name = type(obj).__name__
+    if raw is not None and (
+        type_name in {"ByteStringObject", "TextStringObject"}
+        or isinstance(obj, (bytes, bytearray))
+    ):
+        if force_hex or (
+            type_name == "ByteStringObject" and _pdf_string_is_binary(raw)
+        ):
+            return f"hex:{raw.hex()}"
+        if _pdf_string_is_binary(raw):
+            return f"hex:{raw.hex()}"
+        # Preferir unicode do pypdf (já decodifica PDFDocEncoding/UTF-16).
+        try:
+            text = str(obj)
+            if text:
+                return text
+        except Exception:
+            pass
+        for enc in ("utf-8", "latin-1"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return f"hex:{raw.hex()}"
+    text = str(obj)
+    if text.startswith("b'") or text.startswith('b"'):
+        return text
+    return text
+
+
+def _pdf_value_to_plain(
+    obj: Any,
+    *,
+    depth: int = 0,
+    max_depth: int = 2,
+    in_array: bool = False,
+) -> Any:
+    """Converte objeto pypdf em dict/list/escalar para relatório.
+
+    IndirectObject dentro de array permanece como 'n gen R' (não expande páginas).
+    Dicionários expandem até max_depth.
+    """
+    type_name = type(obj).__name__
+
+    if type_name == "IndirectObject" or (
+        hasattr(obj, "idnum") and hasattr(obj, "get_object") and hasattr(obj, "generation")
+    ):
+        if in_array or depth >= max_depth:
+            return _pdf_ref_label(obj)
+        try:
+            resolved = obj.get_object()
+        except Exception:
+            return _pdf_ref_label(obj)
+        return _pdf_value_to_plain(
+            resolved, depth=depth, max_depth=max_depth, in_array=False
+        )
+
+    if type_name == "NullObject" or obj is None:
+        return None
+
+    if type_name in {"BooleanObject", "FloatObject", "NumberObject", "NameObject"}:
+        if type_name == "BooleanObject":
+            return bool(obj)
+        if type_name in {"FloatObject", "NumberObject"}:
+            try:
+                return int(obj) if float(obj) == int(obj) else float(obj)
+            except Exception:
+                return _pdf_scalar_text(obj)
+        return str(obj)
+
+    if type_name in {"ByteStringObject", "TextStringObject"} or isinstance(
+        obj, (bytes, bytearray)
+    ):
+        return _pdf_scalar_text(obj)
+
+    if type_name == "ArrayObject" or isinstance(obj, (list, tuple)):
+        return [
+            _pdf_value_to_plain(x, depth=depth, max_depth=max_depth, in_array=True)
+            for x in obj
+        ]
+
+    if type_name in {"DictionaryObject", "StreamObject"} or (
+        hasattr(obj, "items") and not isinstance(obj, (str, bytes))
+    ):
+        if depth >= max_depth:
+            return "{…}"
+        plain: Dict[str, Any] = {}
+        try:
+            items = list(obj.items())
+        except Exception:
+            return _pdf_scalar_text(obj)
+        for key, value in sorted(items, key=lambda kv: str(kv[0]).lower()):
+            plain[str(key)] = _pdf_value_to_plain(
+                value, depth=depth + 1, max_depth=max_depth, in_array=False
+            )
+        if type_name == "StreamObject":
+            try:
+                plain["__stream_length__"] = len(obj.get_data())
+            except Exception:
+                plain["__stream__"] = True
+        return plain
+
+    return _pdf_scalar_text(obj)
+
+
+def _append_plain_tree(
+    lines: List[str],
+    label: str,
+    value: Any,
+    *,
+    indent: int = 0,
+) -> None:
+    """Anexa árvore indentada (dict/list/escalar) ao relatório texto."""
+    pad = "  " * indent
+    if isinstance(value, dict):
+        lines.append(f"{pad}{label}:")
+        for key, child in sorted(value.items(), key=lambda kv: str(kv[0]).lower()):
+            _append_plain_tree(lines, str(key), child, indent=indent + 1)
+        return
+    if isinstance(value, list):
+        if not value:
+            lines.append(f"{pad}{label}: []")
+            return
+        if all(not isinstance(x, (dict, list)) for x in value):
+            joined = ", ".join("null" if x is None else str(x) for x in value)
+            lines.append(f"{pad}{label}: [{joined}]")
+            return
+        lines.append(f"{pad}{label}:")
+        for i, child in enumerate(value):
+            _append_plain_tree(lines, f"[{i}]", child, indent=indent + 1)
+        return
+    if value is None:
+        lines.append(f"{pad}{label}: null")
+    else:
+        lines.append(f"{pad}{label}: {value}")
+
+
+def _format_trailer_entry_lines(key: str, obj: Any) -> List[str]:
+    """Linhas legíveis para uma chave do trailer (/Root, /ID, …)."""
+    lines: List[str] = []
+    if key == "/ID":
+        # Sempre hex dos bytes crus (IDs de arquivo são opacos).
+        try:
+            items = list(obj) if hasattr(obj, "__iter__") and not isinstance(obj, (str, bytes)) else [obj]
+        except Exception:
+            items = [obj]
+        hex_parts = [_pdf_scalar_text(item, force_hex=True) for item in items]
+        lines.append(f"Trailer /ID: [{', '.join(hex_parts)}]")
+        return lines
+
+    if key in {"/Size", "/Prev"}:
+        lines.append(f"Trailer {key}: {_pdf_scalar_text(obj)}")
+        return lines
+
+    if key == "/Info":
+        plain = _pdf_value_to_plain(obj, depth=0, max_depth=1)
+        if isinstance(plain, dict):
+            lines.append("Trailer /Info → campos:")
+            for ik, iv in sorted(plain.items(), key=lambda kv: kv[0].lower()):
+                lines.append(f"  {ik}: {iv if iv not in (None, '') else '(vazio)'}")
+            return lines
+
+    # /Root, /Encrypt e demais: árvore rasa (Kids ficam como n gen R).
+    plain = _pdf_value_to_plain(obj, depth=0, max_depth=2)
+    if isinstance(plain, dict):
+        lines.append(f"Trailer {key} → campos:")
+        for ik, iv in sorted(plain.items(), key=lambda kv: kv[0].lower()):
+            _append_plain_tree(lines, ik, iv, indent=1)
+        return lines
+
+    lines.append(f"Trailer {key}: {_pdf_scalar_text(plain)}")
+    return lines
+
+
 def is_linearized(pdf_bytes: bytes) -> bool:
     """Heuristica: dicionario /Linearized nos primeiros 64 KiB."""
     head = pdf_bytes[:65536]
@@ -321,8 +528,8 @@ def collect_metadata_text(pdf_path: str) -> Tuple[str, Dict[str, Any]]:
         lines.append("\n--- Documento (PyMuPDF /Info) ---\n")
         meta = doc.metadata or {}
         structured["fitz_metadata"] = dict(meta)
-        for k, v in sorted(meta.items()):
-            lines.append(f"{k}: {v}")
+        for k, v in sorted(meta.items(), key=lambda kv: str(kv[0]).lower()):
+            lines.append(f"{k}: {v if v not in (None, '') else '(vazio)'}")
 
         lines.append("\n--- Contagem ---\n")
         lines.append(f"Paginas: {doc.page_count}")
@@ -341,17 +548,41 @@ def collect_metadata_text(pdf_path: str) -> Tuple[str, Dict[str, Any]]:
             reader = PdfReader(pdf_path)
             structured["pypdf_is_encrypted"] = reader.is_encrypted
             if reader.metadata:
-                structured["pypdf_metadata"] = {
-                    k: str(v) for k, v in reader.metadata.items() if v
+                # Expande o dicionário /Info em linhas ordenadas (não dump cru).
+                info_items = {
+                    str(k): str(v) for k, v in reader.metadata.items() if v
                 }
-                for k, v in reader.metadata.items():
-                    if v:
-                        lines.append(f"{k}: {v}")
+                structured["pypdf_metadata"] = info_items
+                lines.append("Dicionario /Info (campos ordenados):")
+                for k, v in sorted(info_items.items(), key=lambda kv: kv[0].lower()):
+                    lines.append(f"  {k}: {v}")
             if reader.trailer:
+                trailer_plain: Dict[str, Any] = {}
                 for key in ("/Root", "/Info", "/ID", "/Size", "/Prev", "/Encrypt"):
-                    if key in reader.trailer:
-                        lines.append(f"Trailer {key}: {reader.trailer[key]}")
-                structured["trailer_keys"] = list(reader.trailer.keys())
+                    if key not in reader.trailer:
+                        continue
+                    obj = reader.trailer[key]
+                    lines.extend(_format_trailer_entry_lines(key, obj))
+                    if key == "/ID":
+                        try:
+                            trailer_plain[key] = [
+                                (
+                                    f"hex:{_pdf_string_raw_bytes(x).hex()}"
+                                    if _pdf_string_raw_bytes(x) is not None
+                                    else _pdf_scalar_text(x)
+                                )
+                                for x in obj
+                            ]
+                        except Exception:
+                            trailer_plain[key] = _pdf_scalar_text(obj)
+                    elif key in {"/Size", "/Prev"}:
+                        trailer_plain[key] = _pdf_value_to_plain(obj, depth=0, max_depth=0)
+                    else:
+                        trailer_plain[key] = _pdf_value_to_plain(
+                            obj, depth=0, max_depth=2 if key != "/Info" else 1
+                        )
+                structured["trailer"] = trailer_plain
+                structured["trailer_keys"] = [str(k) for k in reader.trailer.keys()]
             if reader.xmp_metadata:
                 lines.append("\n--- XMP (pypdf) ---\n")
                 try:
