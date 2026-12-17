@@ -149,8 +149,9 @@ export default function IsoMediaStructureAnalysis() {
     if (!selectedId || !runtimeOk) return;
     clearResults();
     try {
-      const { jobId, result: jobResult } = await singleJob.runAnalysis(selectedId, "isomedia_parser", {});
-      if (!jobResult) return;
+      const outcome = await singleJob.runAnalysis(selectedId, "isomedia_parser", {});
+      if (!outcome?.result) return;
+      const { jobId, result: jobResult } = outcome;
       const parsed = parseJobResult(jobId, jobResult);
       setParsedSingle(parsed);
       setExpanded(new Set(collectRootPaths(parsed.tree)));
@@ -166,7 +167,7 @@ export default function IsoMediaStructureAnalysis() {
         leftJob.runAnalysis(leftId, "isomedia_parser", {}),
         rightJob.runAnalysis(rightId, "isomedia_parser", {}),
       ]);
-      if (!resA.result || !resB.result) return;
+      if (!resA?.result || !resB?.result) return;
       const left = parseJobResult(resA.jobId, resA.result);
       const right = parseJobResult(resB.jobId, resB.result);
       setParsedLeft(left);

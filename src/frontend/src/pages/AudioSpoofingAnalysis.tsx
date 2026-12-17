@@ -555,7 +555,7 @@ export default function AudioSpoofingAnalysis() {
     clearMessage();
     try {
       const needsLongCalibration = useLatentTypicality || useAugmentedReference;
-      const { result: jobResult } = await runAnalysis(
+      const outcome = await runAnalysis(
         evidenceId,
         "audio_spoofing_detection",
         {
@@ -583,6 +583,8 @@ export default function AudioSpoofingAnalysis() {
           },
         }
       );
+      if (!outcome) return;
+      const jobResult = outcome.result;
       const r = jobResult as AnalysisResult | null;
       if (r?.plot_data) {
         setPlotData(r.plot_data);

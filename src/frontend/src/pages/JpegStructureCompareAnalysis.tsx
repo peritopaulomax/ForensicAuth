@@ -168,7 +168,7 @@ export default function JpegStructureCompareAnalysis() {
         const refIds = [...selectedRefIds];
         if (refIds.length === 0) return;
 
-        const { result } = await runAnalysis(
+        const outcome = await runAnalysis(
           questIds[0],
           "jpeg_structure_compare",
           {
@@ -180,7 +180,8 @@ export default function JpegStructureCompareAnalysis() {
           artifactOpts
         );
 
-        const parsed = result ? parseJpegStructureMatrix(result) : null;
+        if (!outcome) return;
+        const parsed = outcome.result ? parseJpegStructureMatrix(outcome.result) : null;
         if (!parsed) {
           setParseError("Resposta da análise inválida ou incompleta.");
           return;
@@ -197,7 +198,7 @@ export default function JpegStructureCompareAnalysis() {
       } else {
         if (questIds.length < 2) return;
 
-        const { result } = await runAnalysis(
+        const outcome = await runAnalysis(
           questIds[0],
           "jpeg_structure_compare",
           {
@@ -208,7 +209,8 @@ export default function JpegStructureCompareAnalysis() {
           artifactOpts
         );
 
-        const parsed = result ? parseJpegStructureMatrix(result) : null;
+        if (!outcome) return;
+        const parsed = outcome.result ? parseJpegStructureMatrix(outcome.result) : null;
         if (!parsed) {
           setParseError("Resposta da análise inválida ou incompleta.");
           return;

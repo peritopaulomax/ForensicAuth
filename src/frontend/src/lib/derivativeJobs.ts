@@ -177,11 +177,11 @@ export function groupDerivativesByJob(
     const outputs = ordered
       .map((item) => asRecord((item.extra_metadata || {}).derivation_outputs))
       .find((row) => Object.keys(row).length > 0) ?? {};
-    const completed = ordered
+    const completedTimes = ordered
       .map(jobCompletedAt)
       .filter((value): value is string => Boolean(value))
-      .sort()
-      .at(-1) ?? null;
+      .sort();
+    const completed = completedTimes.length > 0 ? completedTimes[completedTimes.length - 1] : null;
 
     groups.push({
       id,
