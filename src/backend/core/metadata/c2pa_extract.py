@@ -20,15 +20,9 @@ def c2pa_runtime_status() -> tuple[bool, str]:
 
 
 def _safe_str(value: Any, max_len: int = 2048) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, (dict, list)):
-        text = json.dumps(value, ensure_ascii=False, default=str)
-    else:
-        text = str(value)
-    if len(text) > max_len:
-        return text[: max_len - 3] + "..."
-    return text
+    from core.metadata.value_format import format_metadata_value
+
+    return format_metadata_value(value, max_len=max_len)
 
 
 def _claim_generator_label(manifest: dict[str, Any]) -> str:

@@ -75,7 +75,10 @@ export default function MetadataTagTable({
                 <td style={{ ...tdStyle, fontFamily: "monospace", color: "#1e40af", whiteSpace: "nowrap" }}>
                   {e.tag}
                 </td>
-                <td className="metadata-tag-table__value-cell" style={{ ...tdStyle, wordBreak: "break-word" }}>
+                <td
+                  className="metadata-tag-table__value-cell"
+                  style={{ ...tdStyle, wordBreak: "break-word", whiteSpace: "pre-wrap" }}
+                >
                   {e.value}
                   {useStackedHints && e.hint && <span className="metadata-tag-table__hint-below">{e.hint}</span>}
                   {useStackedHints && hasSource && e.source && (

@@ -51,18 +51,9 @@ def _empty_families() -> dict[str, list[dict[str, str]]]:
 
 
 def _safe_str(value: Any, max_len: int = 4096) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        try:
-            text = value.decode("utf-8", errors="replace")
-        except Exception:
-            text = repr(value[:200])
-    else:
-        text = str(value)
-    if len(text) > max_len:
-        return text[: max_len - 3] + "..."
-    return text
+    from core.metadata.value_format import format_metadata_value
+
+    return format_metadata_value(value, max_len=max_len)
 
 
 def _exiftool_available() -> bool:
