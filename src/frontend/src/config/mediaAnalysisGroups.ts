@@ -101,6 +101,13 @@ const _PDF_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
       { kind: "plugin", id: "pdf_forensic_extract" },
     ],
   },
+  {
+    id: "pdf-inspetor",
+    title: "Inspetor PDF",
+    description:
+      "Browser estrutural: árvore, XREF gravada vs interpretada, objetos, HEX e análises forenses sob demanda.",
+    techniques: [{ kind: "plugin", id: "pdf_inspector" }],
+  },
 ];
 
 export const AUDIO_ANALYSIS_GROUPS: MediaAnalysisGroup[] = applyScaffoldedMediaGroups(
@@ -158,6 +165,7 @@ export function resolveMediaTechniqueTabLabel(entry: MediaTechniqueEntry): strin
     pdf_structure_similarity: "Similaridade estrutural",
     pdf_font_color_overlay: "Overlay por fonte",
     pdf_forensic_extract: "Extração forense",
+    pdf_inspector: "Inspetor",
     isomedia_parser: "Parser ISO BMFF",
     isomedia_compare: "Similaridade ISO BMFF",
     video_metadata: "Metadados",

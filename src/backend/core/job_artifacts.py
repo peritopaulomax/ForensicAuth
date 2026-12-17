@@ -80,6 +80,8 @@ _BASE_ARTIFACT_MAPPINGS: list[tuple[str, str]] = [
     ("xmp_packet_path", "xmp_packet.xml"),
     ("xmp_tree_json_path", "xmp_tree.json"),
     ("pdf_extract_metadata_json_path", "metadata.json"),
+    ("inspector_bootstrap_path", "inspector_bootstrap.json"),
+    ("inspector_report_path", "inspector_report.json"),
     ("incremental_report_path", "incremental_report.txt"),
     ("signatures_json_path", "signatures.json"),
     ("signatures_report_path", "signatures_report.txt"),

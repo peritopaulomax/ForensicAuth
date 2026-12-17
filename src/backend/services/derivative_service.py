@@ -183,6 +183,8 @@ class DerivativeService:
             ".json": ("documento", "application/json"),
             ".txt": ("documento", "text/plain"),
             ".html": ("documento", "text/html"),
+            ".pdf": ("documento", "application/pdf"),
+            ".bin": ("documento", "application/octet-stream"),
         }
         hit = mapping.get(ext.lower())
         if hit:
@@ -630,6 +632,76 @@ class DerivativeService:
             return parent_inputs, "vilocal_report_save", "vilocal_report"
 
         parent_inputs = [parent_ref_from_evidence(questioned, "input")]
+        if job.technique == "pdf_inspector":
+            lower = artifact_filename.lower().replace("\\", "/")
+            if "inspector_report" in lower:
+                return parent_inputs, "pdf_inspector_report_save", "pdf_inspector_report"
+            if "inspector_bootstrap" in lower:
+                return parent_inputs, "pdf_inspector_bootstrap_save", "pdf_inspector_bootstrap"
+            if "revisao-" in lower and lower.endswith("-diff.png"):
+                return (
+                    parent_inputs,
+                    "pdf_inspector_revision_page_diff_save",
+                    "pdf_inspector_revision_page_diff",
+                )
+            if "revisao-" in lower and lower.endswith("-overlay.png"):
+                return (
+                    parent_inputs,
+                    "pdf_inspector_revision_page_overlay_save",
+                    "pdf_inspector_revision_page_overlay",
+                )
+            if "revisao-" in lower and lower.endswith("-trio.png"):
+                return (
+                    parent_inputs,
+                    "pdf_inspector_revision_page_trio_save",
+                    "pdf_inspector_revision_page_trio",
+                )
+            if "paint-flow-" in lower and lower.endswith(".png"):
+                return (
+                    parent_inputs,
+                    "pdf_inspector_paint_flow_png_save",
+                    "pdf_inspector_paint_flow_png",
+                )
+            if "paint-flow-" in lower and lower.endswith(".json"):
+                return (
+                    parent_inputs,
+                    "pdf_inspector_paint_flow_json_save",
+                    "pdf_inspector_paint_flow_json",
+                )
+            if "oculto-p" in lower and lower.endswith("-overlay.png"):
+                return (
+                    parent_inputs,
+                    "pdf_inspector_hidden_overlay_png_save",
+                    "pdf_inspector_hidden_overlay_png",
+                )
+            if "oculto-p" in lower and lower.endswith("-reconstrucao.png"):
+                return (
+                    parent_inputs,
+                    "pdf_inspector_hidden_reconstruct_png_save",
+                    "pdf_inspector_hidden_reconstruct_png",
+                )
+            if "oculto-p" in lower and lower.endswith(".json"):
+                return (
+                    parent_inputs,
+                    "pdf_inspector_hidden_json_save",
+                    "pdf_inspector_hidden_json",
+                )
+            if "revisao-" in lower and lower.endswith(".pdf"):
+                return parent_inputs, "pdf_inspector_revision_save", "pdf_inspector_revision"
+            if "inline-" in lower and lower.endswith(".png"):
+                return parent_inputs, "pdf_inspector_inline_png_save", "pdf_inspector_inline_png"
+            if "inline-" in lower:
+                return parent_inputs, "pdf_inspector_inline_save", "pdf_inspector_inline_stored"
+            if "stream-decodificado" in lower:
+                return parent_inputs, "pdf_inspector_stream_decoded_save", "pdf_inspector_stream_decoded"
+            if "stream-gravado" in lower:
+                return parent_inputs, "pdf_inspector_stream_raw_save", "pdf_inspector_stream_raw"
+            if "gravado" in lower:
+                return parent_inputs, "pdf_inspector_object_stored_save", "pdf_inspector_object_stored"
+            if lower.endswith(".txt"):
+                return parent_inputs, "pdf_inspector_object_text_save", "pdf_inspector_object_text"
+            return parent_inputs, "pdf_inspector_export_save", "pdf_inspector_export"
+
         if job.technique == "metadata" or "metadata_report" in artifact_filename.lower():
             return parent_inputs, "metadata_report_save", "metadata_report"
 

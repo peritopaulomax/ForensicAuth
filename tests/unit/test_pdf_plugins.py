@@ -138,6 +138,7 @@ class TestPDFPluginsRegistered:
             "pdf_structure_metrics",
             "pdf_structure_similarity",
             "pdf_font_color_overlay",
+            "pdf_inspector",
         ):
             assert technique in names
         for orphan in ("pdf_touchup", "pdf_metadata", "pdf_structure", "pdf_text_image"):

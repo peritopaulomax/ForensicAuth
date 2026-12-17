@@ -456,6 +456,7 @@ export const LEGACY_TECHNIQUE_LABELS: Record<string, string> = {
   pdf_structure_metrics: "PDF — Estrutura e métricas (grafo)",
   pdf_structure_similarity: "PDF — Similaridade estrutural",
   pdf_forensic_extract: "PDF — Extração forense",
+  pdf_inspector: "PDF — Inspetor",
   isomedia_parser: "Vídeo — Parser ISO BMFF",
   isomedia_compare: "Vídeo — Similaridade ISO BMFF",
   videofact: "Vídeo — VideoFACT (edições/deepfake)",

@@ -184,6 +184,7 @@ const PDFFontColorAnalysis = lazy(() => import("@/pages/PDFFontColorAnalysis"));
 const PDFStructureMetricsAnalysis = lazy(() => import("@/pages/PDFStructureMetricsAnalysis"));
 const PDFForensicExtractAnalysis = lazy(() => import("@/pages/PDFForensicExtractAnalysis"));
 const PDFStructureSimilarityAnalysis = lazy(() => import("@/pages/PDFStructureSimilarityAnalysis"));
+const PDFInspectorAnalysis = lazy(() => import("@/pages/PDFInspectorAnalysis"));
 
 // --- Imagens ---
 
@@ -460,6 +461,19 @@ const pdfTechniques: TechniqueConfig[] = [
       citation: "",
       cardSubtitle: "Extração incremental de artefatos PDF",
       detail: "Extração incremental de múltiplos artefatos forenses de PDF.",
+    },
+  },
+  {
+    id: "pdf_inspector",
+    mediaType: "pdf",
+    template: "complex",
+    component: PDFInspectorAnalysis,
+    meta: {
+      title: "PDF — Inspetor",
+      citation: "",
+      cardSubtitle: "Árvore, XREF gravada/interpretada, objeto e forense",
+      detail:
+        "Browser estrutural híbrido (bootstrap + API on-demand): árvore, XREF física, vistas de objeto, mapa/timeline/inventário e overview de assinaturas. Não substitui a extração forense nem a validação ICP-Brasil profunda.",
     },
   },
   {
