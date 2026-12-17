@@ -9,6 +9,7 @@ import { useFileListViewMode } from "@/lib/fileListViewMode";
 import { evidenceUsesThumbnail } from "@/lib/fileTypeIcons";
 import { EVIDENCE_TYPE_LABELS, groupEvidencesByType } from "@/lib/evidenceByType";
 import { copyEvidenceImageToClipboard } from "@/lib/copyImageClipboard";
+import { copyEvidenceTextToClipboard, isTextualDerivative } from "@/lib/copyTextClipboard";
 import {
   artifactDisplayTitle,
   derivativeJobId,
@@ -50,6 +51,15 @@ function formatBytes(bytes: number): string {
 function canCopyImage(evidence: Evidence): boolean {
   return evidenceUsesThumbnail(evidence.file_type, evidence.original_filename, evidence.mime_type)
     && evidence.file_type !== "video";
+}
+
+function canCopyText(evidence: Evidence): boolean {
+  if (canCopyImage(evidence)) return false;
+  return isTextualDerivative({
+    file_type: evidence.file_type,
+    original_filename: evidence.original_filename,
+    mime_type: evidence.mime_type,
+  });
 }
 
 export default function DerivativesPanel({
@@ -174,6 +184,21 @@ export default function DerivativesPanel({
     }
   }
 
+  async function handleCopyText(evidence: Evidence) {
+    setCopyingId(evidence.id);
+    setError("");
+    setNotice("");
+    try {
+      await copyEvidenceTextToClipboard(evidence.id);
+      setCopiedId(evidence.id);
+      setNotice("Texto copiado. Cole no laudo ou no editor.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível copiar o texto");
+    } finally {
+      setCopyingId(null);
+    }
+  }
+
   function renderParents(evidence: Evidence) {
     const ids = derivativeParentIds(evidence);
     if (ids.length === 0) return <>—</>;
@@ -245,6 +270,22 @@ export default function DerivativesPanel({
             }}
           >
             {copyingId === evidence.id ? "Copiando…" : copiedId === evidence.id ? "Copiada" : "Copiar imagem"}
+          </button>
+        )}
+        {canCopyText(evidence) && (
+          <button
+            type="button"
+            data-testid="copy-derivative-text"
+            onClick={() => void handleCopyText(evidence)}
+            disabled={copyingId === evidence.id}
+            style={{
+              ...actionButtonStyle,
+              background: copiedId === evidence.id ? "#ecfdf5" : "#fff",
+              color: "#065f46",
+              border: "1px solid #a7f3d0",
+            }}
+          >
+            {copyingId === evidence.id ? "Copiando…" : copiedId === evidence.id ? "Copiado" : "Copiar texto"}
           </button>
         )}
         <button
