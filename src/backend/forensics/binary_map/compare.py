@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
+import re
 
 from forensics.binary_map.fmt import clock
 from forensics.binary_map.source import ByteSource
@@ -86,31 +88,204 @@ def _summary_value(key: str, summary: dict, coverage: dict):
     return value
 
 
-def _leaf_fields(conn, cap: int) -> dict[str, tuple[str, int]]:
-    """Campos folha por caminho de nomes. Nomes repetidos entre irmãos ganham ordinal."""
-    labels: dict[int, tuple[int | None, str]] = {}
-    out: dict[str, tuple[str, int]] = {}
-    rows = conn.execute(
-        "SELECT id, parent_id, label, display, children_count, ranges FROM nodes WHERE view = 'file' ORDER BY id LIMIT ?",
-        (cap,),
-    )
-    seen: dict[tuple[int | None, str], int] = {}
-    for row in rows:
-        parent = row["parent_id"]
-        key = (parent, row["label"])
-        n = seen.get(key, 0)
-        seen[key] = n + 1
-        name = row["label"] if n == 0 else f"{row['label']} #{n + 1}"
-        prefix = labels[parent][1] + " › " if parent in labels else ""
-        labels[row["id"]] = (parent, prefix + name)
-        if row["children_count"] == 0:
-            ranges = json.loads(row["ranges"])
-            out[prefix + name] = (row["display"], ranges[0][0] if ranges else 0)
-    return out
+UNIT_CAP = 200_000
+UNIT_CHANGE_CAP = 5_000
+_HASH_FULL = 1 << 20
+_HASH_EDGE = 64 << 10
+_MAX_DEPTH = 8
+_ORDINAL = re.compile(r"\s*#?\d+$")
 
 
-def compare_structure(a_conn, a_meta: dict, b_conn, b_meta: dict, cap: int = 500_000) -> dict:
-    """Comparação por campo. O conteúdo do áudio fica de fora."""
+def _kind(label: str | None) -> str:
+    return _ORDINAL.sub("", label or "").strip()
+
+
+class _Tree:
+    """Nós de um índice com assinaturas de bytes, para alinhar unidades e campos."""
+
+    def __init__(self, conn, src: ByteSource):
+        self.conn = conn
+        self.src = src
+
+    def children(self, parent_id: int | None, cap: int = UNIT_CAP) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT id, label, display, children_count, ranges, category FROM nodes "
+            "WHERE view = 'file' AND parent_id IS ? ORDER BY id LIMIT ?",
+            (parent_id, cap),
+        )
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["ranges"] = json.loads(item["ranges"] or "[]")
+            out.append(item)
+        return out
+
+    def units(self) -> tuple[list[dict], bool]:
+        """Unidades do arquivo: desce enquanto houver um único invólucro (ex.: 'Arquivo')."""
+        level = self.children(None, UNIT_CAP + 1)
+        while len(level) == 1 and level[0]["children_count"]:
+            level = self.children(level[0]["id"], UNIT_CAP + 1)
+        return level[:UNIT_CAP], len(level) > UNIT_CAP
+
+    def digest(self, ranges: list[list[int]]) -> str:
+        h = hashlib.sha256()
+        for offset, length in ranges:
+            if length <= _HASH_FULL:
+                h.update(self.src.read(offset, length))
+            else:
+                h.update(length.to_bytes(8, "big"))
+                h.update(self.src.read(offset, _HASH_EDGE))
+                h.update(self.src.read(offset + length - _HASH_EDGE, _HASH_EDGE))
+        return h.hexdigest()
+
+    def exact_sig(self, node: dict) -> str:
+        return f"{_kind(node['label'])}:{self.digest(node['ranges'])}"
+
+    def content_sig(self, node: dict) -> str:
+        """Carga da unidade (ex.: pacotes da página), sem numeração, tempo e CRC do cabeçalho."""
+        ranges = []
+        if node["children_count"]:
+            for child in self.children(node["id"]):
+                if child["category"] == "payload":
+                    ranges.extend(child["ranges"])
+        return f"{_kind(node['label'])}:{self.digest(ranges or node['ranges'])}"
+
+
+def _start(node: dict) -> int | None:
+    return node["ranges"][0][0] if node["ranges"] else None
+
+
+def _length(node: dict) -> int:
+    return sum(length for _, length in node["ranges"])
+
+
+class _FieldDiffs:
+    def __init__(self, a: _Tree, b: _Tree):
+        self.a, self.b = a, b
+        self.items: list[dict] = []
+        self.counts = {"different": 0, "only_a": 0, "only_b": 0, "consequence": 0}
+        self.truncated = False
+
+    def _add(self, kind: str, path: str, a: dict | None, b: dict | None, consequence: bool) -> None:
+        self.counts["consequence" if consequence else kind] += 1
+        if len(self.items) >= FIELD_DIFF_CAP:
+            self.truncated = True
+            return
+        self.items.append(
+            {
+                "path": path,
+                "kind": kind,
+                "consequence": consequence,
+                "a": None if a is None else (a["display"] or f"{_length(a)} bytes"),
+                "b": None if b is None else (b["display"] or f"{_length(b)} bytes"),
+                "a_offset": None if a is None else _start(a),
+                "b_offset": None if b is None else _start(b),
+            }
+        )
+
+    def pair(self, a: dict, b: dict, path: str, consequence: bool, depth: int = 0) -> None:
+        if not a["children_count"] or not b["children_count"] or depth >= _MAX_DEPTH:
+            if a["display"] != b["display"] or self.a.digest(a["ranges"]) != self.b.digest(b["ranges"]):
+                self._add("different", path, a, b, consequence)
+            return
+        ca, cb = self.a.children(a["id"]), self.b.children(b["id"])
+        sa = [self.a.exact_sig(n) for n in ca]
+        sb = [self.b.exact_sig(n) for n in cb]
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=sa, b=sb, autojunk=False).get_opcodes():
+            if tag == "equal":
+                if not consequence:
+                    # Mesmos bytes, valor interpretado diferente (ex.: CRC que deixou de conferir).
+                    for x, y in zip(ca[i1:i2], cb[j1:j2]):
+                        self.same_bytes(x, y, f"{path} › {x['label']}", depth + 1)
+                continue
+            pairs = min(i2 - i1, j2 - j1) if tag == "replace" else 0
+            for k in range(pairs):
+                x, y = ca[i1 + k], cb[j1 + k]
+                name = x["label"] if x["label"] == y["label"] else f"{x['label']} ↔ {y['label']}"
+                if _kind(x["label"]) == _kind(y["label"]):
+                    self.pair(x, y, f"{path} › {name}", consequence, depth + 1)
+                else:
+                    self._add("only_a", f"{path} › {x['label']}", x, None, consequence)
+                    self._add("only_b", f"{path} › {y['label']}", None, y, consequence)
+            for x in ca[i1 + pairs : i2]:
+                self._add("only_a", f"{path} › {x['label']}", x, None, consequence)
+            for y in cb[j1 + pairs : j2]:
+                self._add("only_b", f"{path} › {y['label']}", None, y, consequence)
+
+
+    def same_bytes(self, a: dict, b: dict, path: str, depth: int) -> None:
+        if not a["children_count"] or not b["children_count"] or depth >= _MAX_DEPTH:
+            if a["display"] != b["display"]:
+                self._add("different", path, a, b, False)
+            return
+        for x, y in zip(self.a.children(a["id"]), self.b.children(b["id"])):
+            self.same_bytes(x, y, f"{path} › {x['label']}", depth + 1)
+
+
+def _align_units(a: _Tree, b: _Tree, diffs: _FieldDiffs) -> dict:
+    ua, a_cut = a.units()
+    ub, b_cut = b.units()
+    sa = [a.content_sig(n) for n in ua]
+    sb = [b.content_sig(n) for n in ub]
+    b_by_sig: dict[str, dict] = {}
+    for node, sig in zip(ub, sb):
+        b_by_sig.setdefault(sig, node)
+    counts = {"equal": 0, "shifted": 0, "changed": 0, "inserted": 0, "removed": 0}
+    changes: list[dict] = []
+
+    def record(op: str, x: dict | None, y: dict | None, copy_of: dict | None = None) -> None:
+        counts[op] += 1
+        if len(changes) >= UNIT_CHANGE_CAP:
+            return
+        changes.append(
+            {
+                "op": op,
+                "a_label": x and x["label"],
+                "b_label": y and y["label"],
+                "a_offset": x and _start(x),
+                "b_offset": y and _start(y),
+                "a_length": x and _length(x),
+                "b_length": y and _length(y),
+                "copy_of": copy_of and {"label": copy_of["label"], "offset": _start(copy_of)},
+            }
+        )
+
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=sa, b=sb, autojunk=False).get_opcodes():
+        if tag == "equal":
+            for x, y in zip(ua[i1:i2], ub[j1:j2]):
+                if a.digest(x["ranges"]) == b.digest(y["ranges"]):
+                    counts["equal"] += 1
+                    continue
+                record("shifted", x, y)
+                diffs.pair(x, y, x["label"] if x["label"] == y["label"] else f"{x['label']} ↔ {y['label']}", True)
+            continue
+        pairs = min(i2 - i1, j2 - j1) if tag == "replace" else 0
+        for k in range(pairs):
+            x, y = ua[i1 + k], ub[j1 + k]
+            if _kind(x["label"]) != _kind(y["label"]):
+                record("inserted", x, None, b_by_sig.get(sa[i1 + k]))
+                record("removed", None, y)
+                continue
+            record("changed", x, y)
+            diffs.pair(x, y, x["label"] if x["label"] == y["label"] else f"{x['label']} ↔ {y['label']}", False)
+        for k in range(i1 + pairs, i2):
+            record("inserted", ua[k], None, b_by_sig.get(sa[k]))
+        for y in ub[j1 + pairs : j2]:
+            record("removed", None, y)
+    return {
+        "unit_counts": counts,
+        "unit_changes": changes,
+        "units_partial": a_cut or b_cut or len(changes) >= UNIT_CHANGE_CAP,
+    }
+
+
+def compare_structure(
+    a_conn, a_meta: dict, b_conn, b_meta: dict, a_src: ByteSource, b_src: ByteSource
+) -> dict:
+    """Comparação alinhada: unidades (páginas, quadros, caixas) pareadas pela carga antes dos campos.
+
+    A é o arquivo questionado; B, o padrão. Unidade inserida existe só em A.
+    """
     a_summary, b_summary = a_meta.get("summary") or {}, b_meta.get("summary") or {}
     a_cov, b_cov = a_meta.get("coverage_summary") or {}, b_meta.get("coverage_summary") or {}
     rows = []
@@ -127,36 +302,21 @@ def compare_structure(a_conn, a_meta: dict, b_conn, b_meta: dict, cap: int = 500
                 "different": str(left) != str(right),
             }
         )
-    left_fields = _leaf_fields(a_conn, cap)
-    right_fields = _leaf_fields(b_conn, cap)
-    diffs = []
-    counts = {"equal": 0, "different": 0, "only_a": 0, "only_b": 0}
-    for path, (value, offset) in left_fields.items():
-        other = right_fields.get(path)
-        if other is None:
-            counts["only_a"] += 1
-            kind = "only_a"
-        elif other[0] == value:
-            counts["equal"] += 1
-            continue
-        else:
-            counts["different"] += 1
-            kind = "different"
-        if len(diffs) < FIELD_DIFF_CAP:
-            diffs.append({"path": path, "kind": kind, "a": value, "b": None if other is None else other[0], "a_offset": offset, "b_offset": None if other is None else other[1]})
-    for path, (value, offset) in right_fields.items():
-        if path in left_fields:
-            continue
-        counts["only_b"] += 1
-        if len(diffs) < FIELD_DIFF_CAP:
-            diffs.append({"path": path, "kind": "only_b", "a": None, "b": value, "a_offset": None, "b_offset": offset})
+    a_tree, b_tree = _Tree(a_conn, a_src), _Tree(b_conn, b_src)
+    diffs = _FieldDiffs(a_tree, b_tree)
+    units = _align_units(a_tree, b_tree, diffs)
     return {
         "mode": "structure",
+        "aligned": True,
         "summary_rows": rows,
-        "field_counts": counts,
-        "field_differences": diffs,
-        "partial": len(diffs) >= FIELD_DIFF_CAP or len(left_fields) >= cap or len(right_fields) >= cap,
-        "note": "Comparação de estrutura. O conteúdo do áudio fica de fora.",
+        **units,
+        "field_counts": diffs.counts,
+        "field_differences": diffs.items,
+        "partial": diffs.truncated or units["units_partial"],
+        "note": (
+            "Unidades alinhadas pela carga antes de comparar os campos. Diferenças de numeração, tempo e CRC "
+            "em unidades com a mesma carga aparecem separadas, como consequência de inserção ou remoção."
+        ),
     }
 
 

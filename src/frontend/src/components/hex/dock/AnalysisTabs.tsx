@@ -15,6 +15,7 @@ import {
   type RepeatResult,
   type StructureComparison,
   type Timeline,
+  type UnitChange,
 } from "../hexApi";
 import type { ByteCache, OverlayCache } from "../hexData";
 import { N, NATURE_TEXT, T, fieldColor, hx } from "../hexFormat";
@@ -432,6 +433,14 @@ export function RepeatsTab({
 
 const show = (v: unknown) => (v == null ? "ausente" : typeof v === "number" ? N(v) : String(v));
 
+const UNIT_OP: Record<UnitChange["op"], (c: UnitChange, reference: string) => string> = {
+  inserted: (c, reference) =>
+    `${c.a_label} inserida${c.copy_of ? ` — mesma carga de ${c.copy_of.label} de ${reference}` : ` — não existe em ${reference}`}`,
+  removed: (c, reference) => `${c.b_label} de ${reference} ausente`,
+  changed: (c) => (c.a_label === c.b_label ? `${c.a_label} alterada` : `${c.a_label} alterada (${c.b_label} no padrão)`),
+  shifted: (c) => `${c.a_label} deslocada (${c.b_label} no padrão)`,
+};
+
 export function CompareTab({
   evidenceId,
   name,
@@ -467,10 +476,13 @@ export function CompareTab({
   if (!others.length) return <span className="mut">O caso não tem outra evidência para comparar.</span>;
   const cmp = state.result?.comparisons[0];
   const res = cmp?.result;
+  const realDiffs = (res?.field_differences ?? []).filter((d) => !d.consequence);
+  const shiftDiffs = (res?.field_differences ?? []).filter((d) => d.consequence);
+  const shiftFields = [...new Set(shiftDiffs.map((d) => d.path.split(" › ").pop()?.split(" ↔")[0]))].join(", ");
   return (
     <>
       <div className="rw">
-        <span>Comparação de estrutura. O conteúdo do áudio fica de fora.</span>
+        <span>Comparação de estrutura com páginas, quadros e caixas alinhados.</span>
         <select aria-label="Evidência de referência" value={ref} onChange={(e) => setRef(e.target.value)}>
           {others.map((e) => (
             <option key={e.id} value={e.id}>
@@ -508,14 +520,60 @@ export function CompareTab({
               ))}
             </tbody>
           </table>
-          {res.field_differences.length ? (
+          {res.unit_counts ? (
+            <div data-testid="hex-compare-units">
+              <p style={{ margin: "10px 0 4px" }}>
+                <b>Unidades alinhadas</b>{" "}
+                <span className="mut">
+                  {[
+                    `${N(res.unit_counts.equal)} iguais`,
+                    res.unit_counts.inserted ? `${N(res.unit_counts.inserted)} inserida(s) em ${name}` : "",
+                    res.unit_counts.removed ? `${N(res.unit_counts.removed)} ausente(s) em ${name}` : "",
+                    res.unit_counts.changed ? `${N(res.unit_counts.changed)} alterada(s)` : "",
+                    res.unit_counts.shifted ? `${N(res.unit_counts.shifted)} deslocada(s)` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </p>
+              {(res.unit_changes ?? []).some((c) => c.op !== "shifted") ? (
+                <table>
+                  <tbody>
+                    {(res.unit_changes ?? [])
+                      .filter((c) => c.op !== "shifted")
+                      .slice(0, 200)
+                      .map((c, i) => (
+                        <tr key={`${c.op}-${i}`} className="df">
+                          <td>
+                            {c.a_offset != null || c.b_offset != null ? (
+                              <button
+                                type="button"
+                                className="b m"
+                                disabled={c.a_offset == null}
+                                onClick={() => c.a_offset != null && onRange(c.a_offset, c.a_offset + Math.max(0, (c.a_length ?? 1) - 1))}
+                              >
+                                {hx(c.a_offset ?? c.b_offset ?? 0, 6)}
+                              </button>
+                            ) : null}{" "}
+                            {UNIT_OP[c.op](c, cmp.reference_name)}
+                          </td>
+                          <td>{c.a_length != null ? `${N(c.a_length)} bytes` : "—"}</td>
+                          <td>{c.b_length != null ? `${N(c.b_length)} bytes` : "—"}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              ) : null}
+            </div>
+          ) : null}
+          {realDiffs.length ? (
             <>
               <p style={{ margin: "10px 0 4px" }}>
-                <b>Campos diferentes</b> <span className="mut">({N(res.field_differences.length)})</span>
+                <b>Campos diferentes</b> <span className="mut">({N(realDiffs.length)})</span>
               </p>
               <table>
                 <tbody>
-                  {res.field_differences.slice(0, 200).map((d, i) => (
+                  {realDiffs.slice(0, 200).map((d, i) => (
                     <tr key={`${d.path}-${i}`} className="df">
                       <td>
                         {d.a_offset != null ? (
@@ -532,6 +590,32 @@ export function CompareTab({
                 </tbody>
               </table>
             </>
+          ) : null}
+          {shiftDiffs.length ? (
+            <details style={{ margin: "8px 0" }}>
+              <summary>
+                Consequências da inserção ou remoção: {N(shiftDiffs.length)} campo(s) em{" "}
+                {N(res.unit_counts?.shifted ?? 0)} unidade(s) com a mesma carga ({shiftFields})
+              </summary>
+              <table>
+                <tbody>
+                  {shiftDiffs.slice(0, 200).map((d, i) => (
+                    <tr key={`${d.path}-c${i}`}>
+                      <td>
+                        {d.a_offset != null ? (
+                          <button type="button" className="b m" onClick={() => onRange(d.a_offset!, d.a_offset!)}>
+                            {hx(d.a_offset, 6)}
+                          </button>
+                        ) : null}{" "}
+                        {d.path}
+                      </td>
+                      <td>{show(d.a)}</td>
+                      <td>{show(d.b)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
           ) : null}
           {res.note || res.partial ? <p className="mut">{res.partial ? "Comparação parcial. " : ""}{res.note}</p> : null}
         </>

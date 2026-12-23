@@ -355,5 +355,26 @@ def test_compare_structure_by_field(client, db_session, sample_case, test_user, 
     assert rows["Páginas"]["a"] == 18 and rows["Páginas"]["b"] == 17 and rows["Páginas"]["different"]
     assert rows["Bytes não identificados"]["a"] == 616 and rows["Bytes não identificados"]["b"] == 0
     assert rows["Vendor"]["different"] is False
-    assert result["field_counts"]["different"] > 0
     assert isinstance(result["first_difference"], int)
+
+    # Paginas alinhadas antes dos campos: a pagina inserida nao desloca a comparacao do resto.
+    assert result["aligned"] is True
+    assert result["unit_counts"] == {"equal": 9, "shifted": 7, "changed": 1, "inserted": 3, "removed": 0}
+    inserted = [c for c in result["unit_changes"] if c["op"] == "inserted"]
+    assert [c["a_label"] for c in inserted] == ["Página 10", "Lacuna entre páginas", "Bytes após a última página"]
+    assert inserted[0]["copy_of"] == {"label": "Página 5", "offset": 6498}
+    assert [(c["a_label"], c["b_label"]) for c in result["unit_changes"] if c["op"] == "changed"] == [("Página 7", "Página 7")]
+    gap = next(item for item in GABARITO["gravacao_alterada.opus"]["achados"] if item["codigo"] == "OGG_GAP")
+    trailing = next(item for item in GABARITO["gravacao_alterada.opus"]["achados"] if item["codigo"] == "OGG_TRAILING")
+    assert (inserted[1]["a_offset"], inserted[1]["a_length"]) == (gap["offset"], gap["tamanho"])
+    assert (inserted[2]["a_offset"], inserted[2]["a_length"]) == (trailing["offset"], trailing["tamanho"])
+
+    real = [d for d in result["field_differences"] if not d["consequence"]]
+    crc = next(item for item in GABARITO["gravacao_alterada.opus"]["achados"] if item["codigo"] == "OGG_CRC")
+    assert {d["path"].split(" › ")[-1] for d in real} == {"CRC", "Áudio comprimido"}
+    assert all(d["path"].startswith("Página 7") for d in real)
+    assert any(d["a_offset"] == crc["offset"] for d in real)
+    assert result["field_counts"]["different"] == len(real) == 2
+    consequence = {d["path"].split(" › ")[-1] for d in result["field_differences"] if d["consequence"]}
+    assert consequence == {"Sequência", "Granule", "CRC"}
+    assert result["field_counts"]["consequence"] == 21

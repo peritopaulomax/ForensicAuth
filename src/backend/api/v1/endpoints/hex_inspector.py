@@ -765,7 +765,9 @@ def compare(evidence_id: uuid.UUID, body: CompareBody, db: Session = Depends(get
                     right = _ensure_index(ref, results_dir)
                     a_conn, b_conn = open_index(left), open_index(right)
                     try:
-                        result = compare_structure(a_conn, meta(a_conn), b_conn, meta(b_conn))
+                        result = compare_structure(
+                            a_conn, meta(a_conn), b_conn, meta(b_conn), questioned, reference
+                        )
                     finally:
                         a_conn.close()
                         b_conn.close()

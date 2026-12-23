@@ -406,14 +406,37 @@ export interface CompareRow {
   different: boolean;
 }
 
+/** Unidade (página, quadro, caixa) após o alinhamento. A = questionado; B = padrão. */
+export interface UnitChange {
+  op: "inserted" | "removed" | "changed" | "shifted";
+  a_label: string | null;
+  b_label: string | null;
+  a_offset: number | null;
+  b_offset: number | null;
+  a_length: number | null;
+  b_length: number | null;
+  copy_of: { label: string; offset: number | null } | null;
+}
+
 export interface StructureComparison {
   comparisons: {
     reference_id: string;
     reference_name: string;
     result: {
       summary_rows: CompareRow[];
+      aligned?: boolean;
+      unit_counts?: Record<"equal" | "shifted" | "changed" | "inserted" | "removed", number>;
+      unit_changes?: UnitChange[];
       field_counts: Record<string, number>;
-      field_differences: { path: string; kind: string; a: unknown; b: unknown; a_offset: number | null; b_offset: number | null }[];
+      field_differences: {
+        path: string;
+        kind: string;
+        consequence?: boolean;
+        a: unknown;
+        b: unknown;
+        a_offset: number | null;
+        b_offset: number | null;
+      }[];
       partial: boolean;
       note: string;
       first_difference: number | null;
