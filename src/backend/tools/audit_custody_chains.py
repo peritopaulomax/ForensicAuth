@@ -9,19 +9,23 @@ Uso (a partir de src/backend, com conda activate forensicauth):
 Nada e gravado: a transacao e somente leitura (PostgreSQL) e sempre desfeita.
 Codigo de saida 1 quando algum caso exige atencao.
 
-Situacoes:
-  ok                         cadeia, selo e assinaturas verificam
+Situacoes (gravidade 0 a 3; compare_custody_audits.py usa a gravidade):
+  ok                         cadeia, selo e assinaturas verificam (0)
+  origin_unconfirmed         assinaturas de elos importados conferem pela chave de origem (1)
+  divergence_acknowledged    selo ja divergiu e o administrador registrou decisao em elo (1)
+  origin_key_missing         elos importados sem chave de origem para conferir (2)
   links_invalid              elos quebrados/adulterados; a versao antiga reconstruia e
                              reassinava este caso em silencio no proximo restart
   seal_last_record_mismatch  elos validos, mas o selo aponta para outro ultimo elo:
                              reconstrucao antiga ou remocao do ultimo registro
-  seal_missing               elos validos sem selo; o startup cria o selo e registra em log
+  seal_missing               elos validos sem selo: falha (o startup nao cria selo)
   seal_invalid               selo presente mas nao confere (hash ou assinatura)
   signatures_invalid         elos validos, mas ha assinatura Ed25519 que nao confere
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import uuid
@@ -40,7 +44,22 @@ from services.custody_service import CustodyService
 from services.custody_signing_service import CustodySigningService
 
 
+SEVERITY = {
+    "ok": 0,
+    "origin_unconfirmed": 1,
+    "divergence_acknowledged": 1,
+    "origin_key_missing": 2,
+    "seal_missing": 3,
+    "seal_last_record_mismatch": 3,
+    "seal_invalid": 3,
+    "signatures_invalid": 3,
+    "links_invalid": 3,
+}
+
+
 def audit_case(db, case: Case, signing: CustodySigningService) -> dict:
+    from services.custody_keyring import CaseKeyRing
+
     svc = CustodyService(db)
     records = (
         db.query(CustodyRecord)
@@ -50,15 +69,9 @@ def audit_case(db, case: Case, signing: CustodySigningService) -> dict:
     )
     links = svc.verify_chain_links(case.id)
     seal = svc.verify_case_custody_seal(case.id)
-
-    unsigned = 0
-    bad_signatures: list[str] = []
-    for rec in records:
-        if not rec.system_signature:
-            unsigned += 1
-            continue
-        if not signing.verify_digest_hex(rec.record_hash, rec.system_signature, rec.signing_key_id):
-            bad_signatures.append(str(rec.id))
+    ring = CaseKeyRing(records, signing, record_hash_ok=svc._record_hash_matches)
+    signatures = ring.summarize()
+    acknowledged = svc.acknowledged_divergences(case.id)
 
     if not links["valid"]:
         situation = "links_invalid"
@@ -67,21 +80,38 @@ def audit_case(db, case: Case, signing: CustodySigningService) -> dict:
             "last_record_hash_mismatch": "seal_last_record_mismatch",
             "seal_missing": "seal_missing",
         }.get(seal.get("reason"), "seal_invalid")
-    elif bad_signatures:
+    elif signatures["invalid"]:
         situation = "signatures_invalid"
+    elif signatures["origin_key_missing"]:
+        situation = "origin_key_missing"
+    elif signatures["valid_origin"]:
+        situation = "origin_unconfirmed"
+    elif acknowledged:
+        situation = "divergence_acknowledged"
     else:
         situation = "ok"
 
+    tail = svc._find_chain_tail(records)
     return {
         "case_id": str(case.id),
         "protocol_number": case.protocol_number,
         "deleted": case.deleted_at is not None,
         "situation": situation,
+        "severity": SEVERITY[situation],
         "records": len(records),
+        "tail_record_hash": tail.record_hash if tail else None,
+        "record_hashes_sha256": hashlib.sha256(
+            "".join(f"{r.id}:{r.record_hash};" for r in sorted(records, key=lambda r: str(r.id))).encode()
+        ).hexdigest(),
+        "record_hashes": {str(r.id): r.record_hash for r in records},
         "links": links,
         "seal": seal,
-        "unsigned_records": unsigned,
-        "invalid_signatures": bad_signatures,
+        "unsigned_records": signatures["unsigned"],
+        "invalid_signatures": [x["record_id"] for x in signatures["invalid"]],
+        "origin_key_missing": [x["record_id"] for x in signatures["origin_key_missing"]],
+        "valid_origin": [x["record_id"] for x in signatures["valid_origin"]],
+        "origin_keys": [k["fingerprint"] for k in signatures["origin_keys"]],
+        "acknowledged_divergences": acknowledged,
     }
 
 
@@ -124,6 +154,7 @@ def main() -> int:
                     "generated_at": datetime.now(timezone.utc).isoformat(),
                     "database": engine.url.render_as_string(hide_password=True),
                     "summary": summary,
+                    "local_key_fingerprint": signing.fingerprint,
                     "cases": results,
                 },
                 f,
@@ -132,7 +163,7 @@ def main() -> int:
                 default=str,
             )
 
-    return 0 if all(r["situation"] == "ok" for r in results) else 1
+    return 0 if all(r["severity"] == 0 for r in results) else 1
 
 
 if __name__ == "__main__":

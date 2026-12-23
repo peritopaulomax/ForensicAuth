@@ -57,21 +57,24 @@ import models.case_share  # noqa: F401
 import models.case_closure  # noqa: F401
 import models.hex_panel  # noqa: F401
 
-# Use SQLite in-memory for unit tests
-TEST_DATABASE_URL = "sqlite:///:memory:"
+# SQLite em memoria por padrao. FORENSICAUTH_TEST_DATABASE_URL aponta para um PostgreSQL
+# descartavel (o schema e criado e apagado a cada teste).
+TEST_DATABASE_URL = os.environ.get("FORENSICAUTH_TEST_DATABASE_URL") or "sqlite:///:memory:"
+_TEST_IS_SQLITE = TEST_DATABASE_URL.startswith("sqlite")
 
 engine = create_engine(
     TEST_DATABASE_URL,
-    connect_args={"check_same_thread": False},
+    connect_args={"check_same_thread": False} if _TEST_IS_SQLITE else {},
     pool_pre_ping=True,
 )
 
+if _TEST_IS_SQLITE:
 
-@event.listens_for(engine, "connect")
-def _test_sqlite_fk(dbapi_conn, connection_record):
-    cursor = dbapi_conn.cursor()
-    cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.close()
+    @event.listens_for(engine, "connect")
+    def _test_sqlite_fk(dbapi_conn, connection_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
 
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
