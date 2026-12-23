@@ -31,9 +31,15 @@ def _covered(findings: list[dict], start: int, length: int) -> bool:
     return cursor >= end
 
 
-def build_map(path: str | Path, filename: str = "") -> dict:
+class FileChanged(Exception):
+    code = "file_changed"
+
+
+def build_map(path: str | Path, filename: str = "", expected_sha256: str | None = None) -> dict:
     with ByteSource(path) as src:
         digest = src.sha256()
+        if expected_sha256 and digest != expected_sha256:
+            raise FileChanged("O conteúdo do arquivo não confere com o SHA-256 registrado na evidência")
         builder, info = read_structure(src, filename or Path(path).name)
         for start, length in builder.coverage.overlaps:
             builder.finding(
@@ -96,8 +102,14 @@ def build_map(path: str | Path, filename: str = "") -> dict:
         return payload
 
 
-def build_and_store(path: str | Path, results_dir: str | Path, evidence_id: str, filename: str = "") -> dict:
-    payload = build_map(path, filename)
+def build_and_store(
+    path: str | Path,
+    results_dir: str | Path,
+    evidence_id: str,
+    filename: str = "",
+    expected_sha256: str | None = None,
+) -> dict:
+    payload = build_map(path, filename, expected_sha256)
     dest = index_path(results_dir, evidence_id, payload["evidence_sha256"], payload["reader"]["id"])
     write_index(dest, payload)
     payload["index_path"] = str(dest)

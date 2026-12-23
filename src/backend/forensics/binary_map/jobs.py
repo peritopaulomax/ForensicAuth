@@ -33,6 +33,7 @@ class Job:
     result: Any = None
     partial: Any = None
     error: str | None = None
+    code: str | None = None
     started: float = field(default_factory=time.monotonic)
     finished: float | None = None
     _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -59,6 +60,7 @@ class Job:
             "progress": round(self.progress, 4),
             "message": self.message,
             "error": self.error,
+            "code": self.code,
             "elapsed_s": round((self.finished or time.monotonic()) - self.started, 3),
             "partial": self.partial if self.status != "done" else None,
             "result": self.result if self.status == "done" else None,
@@ -89,6 +91,7 @@ class JobManager:
             except Exception as exc:  # noqa: BLE001 - erro vira estado do job
                 job.status = "error"
                 job.error = str(exc) or exc.__class__.__name__
+                job.code = getattr(exc, "code", None)
             finally:
                 job.finished = time.monotonic()
                 job._done.set()
@@ -96,12 +99,22 @@ class JobManager:
         threading.Thread(target=run, name=f"hex-job-{kind}", daemon=True).start()
         return job
 
+    def find_running(self, kind: str, evidence_id: str) -> Job | None:
+        with self._lock:
+            for job in self._jobs.values():
+                if job.kind == kind and job.evidence_id == evidence_id and job.status == "running":
+                    return job
+        return None
+
     def wait(self, job: Job, seconds: float = IMMEDIATE_WAIT_S) -> bool:
         return job._done.wait(seconds)
 
     def get(self, job_id: str, owner: str, evidence_id: str) -> Job | None:
         job = self._jobs.get(job_id)
-        if job is None or job.owner != owner or job.evidence_id != evidence_id:
+        if job is None or job.evidence_id != evidence_id:
+            return None
+        # A estrutura é da evidência, não de quem pediu; o acesso já foi conferido na rota.
+        if job.owner != owner and job.kind != "index":
             return None
         return job
 

@@ -17,17 +17,19 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from forensics.binary_map import jobs
 from forensics.binary_map.compare import compare_aligned, compare_bytes, compare_structure, first_difference
-from forensics.binary_map.engine import build_and_store
+from forensics.binary_map.engine import FileChanged, build_and_store
 from forensics.binary_map.identify import identify
 from forensics.binary_map.index_store import (
     children,
     count_children,
+    get_node,
     index_path,
     meta,
     node_at,
     open_index,
     overlay_fields,
     path_to,
+    position_among_siblings,
     units_between,
 )
 from forensics.binary_map.patterns import (
@@ -159,6 +161,8 @@ def _index_file(evidence) -> Path | None:
 _CHANGED = "O arquivo mudou desde a verificação. Execute a verificação forense"
 _CHANGED_HEADERS = {"X-Hex-Reason": "file_changed"}
 IMMEDIATE_BYTES = 64 * 1024 * 1024
+# Tempos de unidade somam durações em ponto flutuante; 3.0 pode vir gravado como 3.0000000000000004.
+TIME_TOLERANCE_S = 1e-6
 
 
 def _ensure_intact(evidence, index_meta: dict | None = None) -> None:
@@ -178,6 +182,8 @@ def _job_response(job: jobs.Job, wait: float | None = None) -> JSONResponse | di
     if job.status == "done":
         return job.result
     if job.status == "error":
+        if job.code == FileChanged.code:
+            raise HTTPException(status_code=409, detail=_CHANGED, headers=_CHANGED_HEADERS)
         raise HTTPException(status_code=422, detail=job.error or "Falha no job")
     return JSONResponse(status_code=202, content={"job": job.public()})
 
@@ -261,10 +267,21 @@ def read_bytes(
 
 @router.post("/{evidence_id}/index")
 def build_index(evidence_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Monta a estrutura. Arquivo grande segue como job; um só por evidência."""
     evidence = _evidence(db, evidence_id, user)
     _ensure_intact(evidence)
-    payload = build_and_store(evidence.file_path, get_settings().RESULTS_DIR, str(evidence.id), evidence.original_filename)
-    return {"index_ready": True, "format": payload["format"], "coverage": payload["coverage_summary"]}
+    running = jobs.manager.find_running("index", str(evidence.id))
+    if running is not None:
+        return _job_response(running)
+    file_path, results_dir = evidence.file_path, get_settings().RESULTS_DIR
+    target_id, filename, sha256 = str(evidence.id), evidence.original_filename, evidence.sha256
+
+    def work(job: jobs.Job) -> dict:
+        job.report(0.0, "lendo a estrutura")
+        payload = build_and_store(file_path, results_dir, target_id, filename, sha256)
+        return {"index_ready": True, "format": payload["format"], "coverage": payload["coverage_summary"]}
+
+    return _job_response(_submit("index", evidence, user, work))
 
 
 @router.get("/{evidence_id}/nodes")
@@ -273,12 +290,20 @@ def nodes(
     parent: int | None = None,
     cursor: int = 0,
     limit: int = 500,
+    around: int | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    """Filhos paginados. `around` devolve a página que contém aquele nó."""
     evidence = _evidence(db, evidence_id, user)
     conn, _info = _require_index(evidence)
     try:
+        limit = max(1, min(limit, 500))
+        if around is not None:
+            position = position_among_siblings(conn, around)
+            if position is None:
+                raise HTTPException(status_code=404, detail="Campo não encontrado")
+            cursor = position // limit * limit
         items = children(conn, parent, cursor, limit)
         total = count_children(conn, parent)
         next_cursor = cursor + len(items)
@@ -288,6 +313,35 @@ def nodes(
             "cursor": cursor,
             "next_cursor": next_cursor if next_cursor < total else None,
         }
+    finally:
+        conn.close()
+
+
+@router.get("/{evidence_id}/nodes/pages")
+def node_pages(
+    evidence_id: uuid.UUID,
+    around: list[int] = Query(..., max_length=32),
+    limit: int = 500,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Várias páginas num pedido só: para cada id, a página de irmãos que o contém."""
+    evidence = _evidence(db, evidence_id, user)
+    conn, _info = _require_index(evidence)
+    try:
+        limit = max(1, min(limit, 500))
+        pages = []
+        for node_id in around:
+            node = get_node(conn, node_id)
+            position = position_among_siblings(conn, node_id)
+            if node is None or position is None:
+                raise HTTPException(status_code=404, detail="Campo não encontrado")
+            parent = node.get("parent_id")
+            cursor = position // limit * limit
+            items = children(conn, parent, cursor, limit)
+            total = count_children(conn, parent)
+            pages.append({"parent": parent, "nodes": items, "total": total, "cursor": cursor})
+        return {"pages": pages}
     finally:
         conn.close()
 
@@ -450,6 +504,7 @@ def search(evidence_id: uuid.UUID, body: SearchBody, db: Session = Depends(get_d
 
 
 SEARCH_CAP = 10_000
+FIELD_PATH_CAP = 2000
 
 
 def _search_runner(body: SearchBody):
@@ -515,11 +570,25 @@ def _field_search(evidence, text: str) -> dict:
             (like, SEARCH_CAP + 1),
         ).fetchall()
         hits = []
-        for row in rows[:SEARCH_CAP]:
+        cache: dict = {}
+        for n, row in enumerate(rows[:SEARCH_CAP]):
             ranges = json.loads(row["ranges"])
             if not ranges:
                 continue
-            hits.append({"offset": ranges[0][0], "length": ranges[-1][0] + ranges[-1][1] - ranges[0][0], "node_id": row["id"], "name": row["label"], "display": row["display"]})
+            hit = {
+                "offset": ranges[0][0],
+                "length": ranges[-1][0] + ranges[-1][1] - ranges[0][0],
+                "node_id": row["id"],
+                "name": row["label"],
+                "display": row["display"],
+                "children_count": row["children_count"],
+                "has_finding": bool(row["has_finding"]),
+                "category": row["category"],
+                "status": row["status"],
+            }
+            if n < FIELD_PATH_CAP:
+                hit["path"] = path_to(conn, {"id": row["id"], "parent_id": row["parent_id"], "label": row["label"]}, cache)
+            hits.append(hit)
         hits.sort(key=lambda item: (item["offset"], item["node_id"]))
         return {"hits": hits, "count": len(hits), "partial": len(rows) > SEARCH_CAP, "cap": SEARCH_CAP}
     finally:
@@ -694,7 +763,7 @@ def _ensure_index(item: tuple[str, str, str, str], results_dir) -> Path:
     path = index_path(results_dir, evidence_id, sha256, detected["format"])
     if path.is_file():
         return path
-    return Path(build_and_store(file_path, results_dir, evidence_id, filename)["index_path"])
+    return Path(build_and_store(file_path, results_dir, evidence_id, filename, sha256)["index_path"])
 
 
 @router.get("/{evidence_id}/time")
@@ -719,7 +788,7 @@ def time_map(
             return {"units": [], "total": 0, "precision": "este formato não tem mapa de tempo neste leitor"}
         if seconds is not None:
             row = conn.execute(
-                "SELECT * FROM units WHERE time <= ? ORDER BY time DESC LIMIT 1", (seconds,)
+                "SELECT * FROM units WHERE time <= ? ORDER BY time DESC LIMIT 1", (seconds + TIME_TOLERANCE_S,)
             ).fetchone() or conn.execute("SELECT * FROM units ORDER BY time LIMIT 1").fetchone()
             return {"match": _unit(row), "precision": f"a do {label}"}
         if offset is not None:

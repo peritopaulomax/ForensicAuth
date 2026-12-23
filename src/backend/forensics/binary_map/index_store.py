@@ -151,6 +151,7 @@ def write_index(path: Path, payload: dict) -> None:
             CREATE INDEX spans_bin ON spans(bin, lo);
             CREATE INDEX units_time ON units(time);
             CREATE INDEX units_offset ON units(offset);
+            CREATE INDEX units_node ON units(node_id);
             CREATE INDEX coverage_start ON coverage(start);
             """
         )
@@ -197,6 +198,17 @@ def count_children(conn: sqlite3.Connection, parent_id: int | None) -> int:
         return conn.execute("SELECT COUNT(*) FROM nodes WHERE parent_id IS NULL").fetchone()[0]
     row = conn.execute("SELECT children_count FROM nodes WHERE id = ?", (parent_id,)).fetchone()
     return int(row[0]) if row else 0
+
+
+def position_among_siblings(conn: sqlite3.Connection, node_id: int) -> int | None:
+    row = conn.execute("SELECT parent_id FROM nodes WHERE id = ?", (node_id,)).fetchone()
+    if row is None:
+        return None
+    if row["parent_id"] is None:
+        return conn.execute("SELECT COUNT(*) FROM nodes WHERE parent_id IS NULL AND id < ?", (node_id,)).fetchone()[0]
+    return conn.execute(
+        "SELECT COUNT(*) FROM nodes WHERE parent_id = ? AND id < ?", (row["parent_id"], node_id)
+    ).fetchone()[0]
 
 
 def children(conn: sqlite3.Connection, parent_id: int | None, cursor: int, limit: int) -> list[dict]:
@@ -305,8 +317,19 @@ def overlay_fields(conn: sqlite3.Connection, start: int, end: int) -> tuple[list
     truncated = len(ids) > OVERLAY_FIELD_CAP
     nodes = _nodes_by_ids(conn, sorted(ids)[:OVERLAY_FIELD_CAP])
     cache: dict = {}
+    paths = {node["id"]: path_to(conn, node, cache) for node in nodes}
+    path_ids = sorted({item["id"] for path in paths.values() for item in path})
+    units: dict[int, dict] = {}
+    for i in range(0, len(path_ids), 900):
+        chunk = path_ids[i : i + 900]
+        for row in conn.execute(
+            f"SELECT idx, node_id, time, duration FROM units WHERE node_id IN ({','.join('?' * len(chunk))})", chunk
+        ):
+            units[row["node_id"]] = {"index": row["idx"], "time": row["time"], "duration": row["duration"]}
     fields = []
     for node in nodes:
+        path = paths[node["id"]]
+        unit = next((units[item["id"]] for item in reversed(path) if item["id"] in units), None)
         fields.append(
             {
                 "id": node["id"],
@@ -316,7 +339,8 @@ def overlay_fields(conn: sqlite3.Connection, start: int, end: int) -> tuple[list
                 "status": node["status"],
                 "display": node["display"],
                 "has_finding": node["has_finding"],
-                "path": path_to(conn, node, cache),
+                "path": path,
+                "unit": unit,
             }
         )
     fields.sort(key=lambda item: (item["ranges"][0][0] if item["ranges"] else 0, item["id"]))

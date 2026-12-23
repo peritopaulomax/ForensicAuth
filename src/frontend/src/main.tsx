@@ -3,6 +3,12 @@ import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createBrowserRouter, RouterProvider } from 'react-router-dom'
 import App from './App'
+import '@fontsource/dm-sans/400.css'
+import '@fontsource/dm-sans/400-italic.css'
+import '@fontsource/dm-sans/500.css'
+import '@fontsource/dm-sans/600.css'
+import '@fontsource/dm-sans/700.css'
+import '@fontsource/dm-sans/800.css'
 import './index.css'
 
 const queryClient = new QueryClient()

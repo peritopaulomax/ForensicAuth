@@ -5,11 +5,13 @@ from __future__ import annotations
 import io
 import json
 import random
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from app.config import get_settings
 from forensics.binary_map import jobs
 from forensics.binary_map.builder import CATEGORIES
 from forensics.binary_map.engine import build_map
@@ -125,6 +127,79 @@ def test_nodes_at_and_overlay_routes(client, db_session, sample_case, test_user,
     assert too_big.status_code == 422
 
 
+def test_panel_support_around_unit_and_field_path(client, db_session, sample_case, test_user, auth_headers):
+    evidence = _ready(client, auth_headers, db_session, sample_case, test_user)
+    root = client.get(f"{API}/{evidence.id}/nodes", headers=auth_headers).json()["nodes"][0]
+    pages = client.get(
+        f"{API}/{evidence.id}/nodes", params={"parent": root["id"], "limit": 500}, headers=auth_headers
+    ).json()["nodes"]
+    target = pages[7]
+    around = client.get(
+        f"{API}/{evidence.id}/nodes",
+        params={"parent": root["id"], "limit": 5, "around": target["id"]},
+        headers=auth_headers,
+    ).json()
+    assert around["cursor"] == 5 and target["id"] in {node["id"] for node in around["nodes"]}
+    missing = client.get(
+        f"{API}/{evidence.id}/nodes", params={"parent": root["id"], "around": 10**9}, headers=auth_headers
+    )
+    assert missing.status_code == 404
+
+    repeat = next(item for item in GABARITO["gravacao_alterada.opus"]["achados"] if item["codigo"] == "OPUS_REPEAT")
+    overlay = client.get(
+        f"{API}/{evidence.id}/overlay", params={"offset": repeat["primeiro_offset"], "length": 1}, headers=auth_headers
+    ).json()
+    with_unit = [item for item in overlay["fields"] if item.get("unit")]
+    assert with_unit and abs(with_unit[0]["unit"]["time"] - repeat["tempos_s"][0]) < 1e-6
+
+    search = _finish(
+        client,
+        auth_headers,
+        evidence,
+        client.post(f"{API}/{evidence.id}/search", json={"mode": "field", "pattern": "Pre-skip"}, headers=auth_headers),
+    )
+    hit = search["hits"][0]
+    assert [step["name"] for step in hit["path"]][0] == "Arquivo" and hit["path"][-1]["name"] == "Pre-skip"
+    assert {"children_count", "has_finding", "category", "status"} <= set(hit)
+
+
+def test_node_pages_bring_every_level_in_one_request(client, db_session, sample_case, test_user, auth_headers):
+    evidence = _ready(client, auth_headers, db_session, sample_case, test_user)
+    path = client.get(f"{API}/{evidence.id}/nodes/at", params={"offset": 10713}, headers=auth_headers).json()["path"]
+    ids = [step["id"] for step in path[1:]]
+    query = "&".join(f"around={i}" for i in ids)
+    pages = client.get(f"{API}/{evidence.id}/nodes/pages?{query}", headers=auth_headers).json()["pages"]
+    assert len(pages) == len(ids)
+    for page, step, parent in zip(pages, path[1:], path[:-1]):
+        assert page["parent"] == parent["id"]
+        assert step["id"] in {node["id"] for node in page["nodes"]}
+        assert page["cursor"] % 500 == 0 and page["total"] >= len(page["nodes"])
+
+
+def test_index_refuses_same_size_change_without_writing(client, db_session, sample_case, test_user, auth_headers, tmp_path):
+    evidence = _upload(db_session, sample_case, test_user, ALTERADA)
+    target = Path(evidence.file_path)
+    data = bytearray(target.read_bytes())
+    data[5000] ^= 0xFF
+    target.write_bytes(bytes(data))
+    response = client.post(f"{API}/{evidence.id}/index", headers=auth_headers)
+    assert response.status_code == 409
+    assert response.headers["x-hex-reason"] == "file_changed"
+    root = Path(get_settings().RESULTS_DIR) / "hex-index" / str(evidence.id)
+    assert not any(root.rglob("*.sqlite"))
+
+
+def test_index_build_is_a_job_shared_by_concurrent_calls():
+    manager = jobs.JobManager()
+    release = threading.Event()
+    job = manager.submit("index", "perito-a", "ev-1", lambda j: release.wait(5) and {"ok": True})
+    assert manager.find_running("index", "ev-1") is job
+    assert manager.get(job.id, "perito-b", "ev-1") is job
+    release.set()
+    assert manager.wait(job, 5) and job.status == "done"
+    assert manager.find_running("index", "ev-1") is None
+
+
 def test_nodes_bring_total_value_category_and_finding_flag(client, db_session, sample_case, test_user, auth_headers):
     evidence = _ready(client, auth_headers, db_session, sample_case, test_user)
     roots = client.get(f"{API}/{evidence.id}/nodes", headers=auth_headers).json()
@@ -159,6 +234,9 @@ def test_time_lists_units_and_reduces_by_range(client, db_session, sample_case, 
     assert window["units"] and all(3.0 - 0.1 < item["time"] < 4.0 for item in window["units"])
     match = client.get(f"{API}/{evidence.id}/time", params={"seconds": 8.0}, headers=auth_headers).json()["match"]
     assert match["time"] <= 8.0 < match["time"] + match["duration"] + 1e-9
+    for seconds in (3.0, 1.0, 0.02):
+        boundary = client.get(f"{API}/{evidence.id}/time", params={"seconds": seconds}, headers=auth_headers).json()
+        assert abs(boundary["match"]["time"] - seconds) < 1e-6
 
 
 def test_stats_whole_file_in_at_most_2000_points(client, db_session, sample_case, test_user, auth_headers):

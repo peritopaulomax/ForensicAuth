@@ -1,0 +1,128 @@
+import { getNodePages, getNodes, type HexNode, type PathItem } from "./hexApi";
+
+export const PAGE = 500;
+
+export interface TreeRow {
+  /** Nó carregado, ou null enquanto a página dele não chegou. */
+  node: HexNode | null;
+  depth: number;
+  parent: number | null;
+  index: number;
+  open: boolean;
+}
+
+interface Kids {
+  total: number;
+  ids: (number | undefined)[];
+}
+
+/** Árvore carregada aos poucos: filhos em páginas de 500, linhas vazias até chegarem. */
+export class TreeModel {
+  readonly nodes = new Map<number, HexNode>();
+  private kids = new Map<number | null, Kids>();
+  private open = new Set<number>();
+  private loading = new Map<string, Promise<void>>();
+  private listeners = new Set<() => void>();
+  version = 0;
+
+  constructor(private evidenceId: string) {}
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private changed() {
+    this.version++;
+    this.listeners.forEach((fn) => fn());
+  }
+
+  remember(node: HexNode) {
+    this.nodes.set(node.id, node);
+  }
+
+  isOpen(id: number) {
+    return this.open.has(id);
+  }
+
+  roots(): HexNode[] {
+    const kids = this.kids.get(null);
+    if (!kids) return [];
+    return kids.ids.map((id) => (id == null ? undefined : this.nodes.get(id))).filter((n): n is HexNode => !!n);
+  }
+
+  loadPage(parent: number | null, cursor: number): Promise<void> {
+    const start = Math.floor(cursor / PAGE) * PAGE;
+    return this.fetch(parent, { cursor: start });
+  }
+
+  private fetch(parent: number | null, params: { cursor?: number; around?: number }): Promise<void> {
+    const key = `${parent}:${params.cursor ?? "a" + params.around}`;
+    const running = this.loading.get(key);
+    if (running) return running;
+    const job = getNodes(this.evidenceId, { parent, limit: PAGE, ...params })
+      .then((page) => {
+        this.store(parent, page);
+        this.changed();
+      })
+      .finally(() => this.loading.delete(key));
+    this.loading.set(key, job);
+    return job;
+  }
+
+  private store(parent: number | null, page: { nodes: HexNode[]; total: number; cursor: number }) {
+    let kids = this.kids.get(parent);
+    if (!kids) {
+      kids = { total: page.total, ids: new Array(page.total) };
+      this.kids.set(parent, kids);
+    }
+    kids.total = page.total;
+    if (kids.ids.length !== page.total) kids.ids.length = page.total;
+    page.nodes.forEach((node, i) => {
+      this.nodes.set(node.id, node);
+      kids!.ids[page.cursor + i] = node.id;
+    });
+  }
+
+  async toggle(id: number, force?: boolean) {
+    const next = force ?? !this.open.has(id);
+    if (next) {
+      this.open.add(id);
+      if (!this.kids.has(id)) await this.loadPage(id, 0);
+    } else this.open.delete(id);
+    this.changed();
+  }
+
+  /** Abre os ancestrais e traz, num pedido só, as páginas que faltam em todos os níveis do caminho. */
+  async reveal(path: PathItem[]) {
+    if (!this.kids.has(null)) await this.loadPage(null, 0);
+    const missing: number[] = [];
+    for (let i = 0; i < path.length - 1; i++) {
+      this.open.add(path[i].id);
+      const kids = this.kids.get(path[i].id);
+      if (!kids || !kids.ids.includes(path[i + 1].id)) missing.push(path[i + 1].id);
+    }
+    if (missing.length) {
+      const pages = await getNodePages(this.evidenceId, missing);
+      pages.forEach((page) => this.store(page.parent, page));
+    }
+    this.changed();
+  }
+
+  flatten(): TreeRow[] {
+    const rows: TreeRow[] = [];
+    const walk = (parent: number | null, depth: number) => {
+      const kids = this.kids.get(parent);
+      if (!kids) return;
+      for (let i = 0; i < kids.total; i++) {
+        const id = kids.ids[i];
+        const node = id == null ? null : this.nodes.get(id) ?? null;
+        const isOpen = node != null && this.open.has(node.id);
+        rows.push({ node, depth, parent, index: i, open: isOpen });
+        if (isOpen && node) walk(node.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return rows;
+  }
+}
