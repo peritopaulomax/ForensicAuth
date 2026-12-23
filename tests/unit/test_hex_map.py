@@ -1,0 +1,219 @@
+"""Testes do mapa binário da spec 17."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from forensics.binary_map.compare import compare_aligned
+from forensics.binary_map.engine import build_map
+from forensics.binary_map.patterns import identical_blocks, periodicity
+from forensics.binary_map.search import SearchError, parse_hex_pattern, search_bytes, validate_regex
+from forensics.binary_map.source import ByteSource
+from forensics.binary_map.stats import entropy_blocks
+from forensics.binary_map.templates.ksy import KsyError, apply_template, validate_ksy
+from forensics.binary_map.builder import MapBuilder
+from forensics.binary_map.values import scan_dates
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "audio"
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_coverage_sums_to_file_size_on_opus_and_mp3():
+    for name in ("a.opus", "lixo.opus", "a.mp3", "trunc.mp3"):
+        path = FIXTURES / name
+        before = _sha(path)
+        payload = build_map(path, name)
+        total = sum(region["length"] for region in payload["coverage"])
+        assert total == payload["file_size"] == path.stat().st_size
+        assert payload["coverage_summary"]["complete"] is True
+        assert _sha(path) == before
+
+
+def test_opus_preskip_points_at_the_right_bytes():
+    path = FIXTURES / "a.opus"
+    payload = build_map(path, "a.opus")
+    nodes = [node for node in payload["nodes"] if node["name"] == "pre_skip"]
+    assert nodes, "pre-skip precisa existir no gabarito Opus"
+    offset, length = nodes[0]["ranges"][0]
+    assert length == 2
+    raw = path.read_bytes()[offset:offset + 2]
+    assert int.from_bytes(raw, "little") == nodes[0]["value"]
+
+
+def test_ogg_packet_split_across_pages_keeps_two_ranges():
+    path = FIXTURES / "cont.opus"
+    payload = build_map(path, "cont.opus")
+    split = [
+        node
+        for node in payload["nodes"]
+        if node["type"] == "ogg_packet" and len(node["ranges"]) >= 2
+    ]
+    assert split, "o fixture cont.opus deve ter pacote em duas páginas"
+    covered = sum(length for _, length in split[0]["ranges"])
+    assert covered > 0
+
+
+def test_toc_bits_are_recorded():
+    payload = build_map(FIXTURES / "a.opus", "a.opus")
+    toc = [node for node in payload["nodes"] if node["name"] == "toc"]
+    assert toc
+    assert toc[0]["bits"]["length"] == 8
+
+
+def test_trailing_opus_is_unknown_not_silent():
+    payload = build_map(FIXTURES / "lixo.opus", "lixo.opus")
+    unknown = sum(r["length"] for r in payload["coverage"] if r["status"] == "unknown")
+    assert unknown > 0
+    assert any(item["code"] in ("GEN_TRAILING", "GEN_UNKNOWN") for item in payload["findings"])
+
+
+def test_entropy_constant_is_zero_and_random_is_near_reference():
+    const = FIXTURES / "a.opus"
+    # arquivo próprio, sem alterar fixture
+    tmp = Path("/tmp/hex-entropy-const.bin")
+    tmp.write_bytes(b"\x00" * 4096)
+    with ByteSource(tmp) as src:
+        blocks = entropy_blocks(src, 0, 4096, 4096)
+    assert blocks["blocks"][0]["entropy"] == 0
+    rnd = Path("/tmp/hex-entropy-rand.bin")
+    rnd.write_bytes(bytes(range(256)) * 16)
+    with ByteSource(rnd) as src:
+        blocks = entropy_blocks(src, 0, 4096, 4096)
+    assert blocks["random_reference"]["mean"] == 7.95
+    assert blocks["blocks"][0]["entropy"] > 7.5
+    del const
+
+
+def test_periodicity_finds_37():
+    path = Path("/tmp/hex-period-37.bin")
+    record = bytes((i * 3) % 251 for i in range(37))
+    path.write_bytes(record * 40)
+    with ByteSource(path) as src:
+        result = periodicity(src, 0, path.stat().st_size)
+    assert result["period"] == 37
+
+
+def test_identical_block_unaligned_is_confirmed():
+    path = Path("/tmp/hex-block.bin")
+    blob = bytearray(b"\x11" * 300)
+    needle = bytes(range(64))
+    blob[10:74] = needle
+    blob[200:264] = needle
+    path.write_bytes(blob)
+    with ByteSource(path) as src:
+        found = identical_blocks(src, block=64)
+    offsets = [item["offsets"] for item in found if item["length"] == 64]
+    assert any(10 in group and 200 in group for group in offsets)
+
+
+def test_aligned_compare_reports_one_insertion():
+    left = Path("/tmp/hex-cmp-a.bin")
+    right = Path("/tmp/hex-cmp-b.bin")
+    left.write_bytes(b"abcdef")
+    right.write_bytes(b"abcXdef")
+    with ByteSource(left) as a, ByteSource(right) as b:
+        result = compare_aligned(a, b)
+    assert result["partial"] is False
+    assert len(result["changes"]) == 1
+    assert result["changes"][0]["op"] == "insert"
+
+
+def test_wildcard_search_crosses_read_block(tmp_path):
+    path = tmp_path / "cross.bin"
+    data = bytearray(b"\x00" * (1024 * 1024 + 8))
+    data[1024 * 1024 - 1:1024 * 1024 + 2] = b"\xff\xd8\xff"
+    path.write_bytes(data)
+    pattern = parse_hex_pattern("FF ?? FF")
+    with ByteSource(path) as src:
+        result = search_bytes(src, pattern, 0, src.size)
+    assert 1024 * 1024 - 1 in result["hits"]
+
+
+def test_regex_outside_safe_subset_is_rejected():
+    with pytest.raises(SearchError):
+        validate_regex("(a+)+")
+    validate_regex("OpusHead")
+
+
+def test_ksy_unsupported_feature_fails_before_reading():
+    text = """
+meta:
+  id: ruim
+seq:
+  - id: corpo
+    size: 4
+    process: zlib
+"""
+    with pytest.raises(KsyError, match="não suportado"):
+        validate_ksy(text)
+
+
+def test_ksy_reads_declared_fields(tmp_path):
+    path = tmp_path / "sample.bin"
+    path.write_bytes(b"GRVX" + (12).to_bytes(4, "little") + b"abcd")
+    text = """
+meta:
+  id: gravador
+  endian: le
+seq:
+  - id: assinatura
+    contents: GRVX
+  - id: tamanho
+    type: u4
+"""
+    with ByteSource(path) as src:
+        builder = MapBuilder(src.size)
+        apply_template(src, text, builder)
+    names = {node["name"] for node in builder.nodes}
+    assert "assinatura" in names
+    assert "tamanho" in names
+    tamanho = next(node for node in builder.nodes if node["name"] == "tamanho")
+    assert tamanho["value"] == 12
+
+
+def test_date_scan_declares_cap(tmp_path):
+    path = tmp_path / "dates.bin"
+    path.write_bytes((1_700_000_000).to_bytes(4, "little") + b"\x00" * 16)
+    with ByteSource(path) as src:
+        result = scan_dates(
+            src,
+            0,
+            src.size,
+            datetime(2020, 1, 1, tzinfo=timezone.utc),
+            datetime(2030, 1, 1, tzinfo=timezone.utc),
+        )
+    assert result["cap_bytes"] == 64 * 1024 * 1024
+    assert any(hit["candidate"] for hit in result["hits"])
+
+
+def test_generated_readers_cover_png_zip_json(tmp_path):
+    png = tmp_path / "a.png"
+    # PNG mínimo inválido de propósito não: assinatura + IHDR curto ainda deve somar cobertura
+    import struct, zlib
+    def chunk(kind, data):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IEND", b""))
+    payload = build_map(png, "a.png")
+    assert sum(r["length"] for r in payload["coverage"]) == png.stat().st_size
+
+    zpath = tmp_path / "a.zip"
+    import zipfile
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("a.txt", "oi")
+    payload = build_map(zpath, "a.zip")
+    assert sum(r["length"] for r in payload["coverage"]) == zpath.stat().st_size
+
+    jpath = tmp_path / "a.json"
+    jpath.write_text('{"a": 1}', encoding="utf-8")
+    payload = build_map(jpath, "a.json")
+    assert payload["format"] == "json"
+    assert sum(r["length"] for r in payload["coverage"]) == jpath.stat().st_size
