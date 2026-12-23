@@ -2,7 +2,7 @@
 
 - **Branch:** `spec-16-correcao-parsers-conteineres`
 - **Base:** `e8b175c`
-- **HEAD desta entrega:** memória do MP3 corrigida neste fechamento; o commit anterior da nota é `007b84b`
+- **HEAD desta entrega:** `3c5f202`
 - **Data:** 22/12/2026
 - **Merge e deploy:** não feitos
 - **Spec 17:** não implementada
@@ -27,7 +27,7 @@ Esta nota registra o que foi executado e o que ficou de fora. Não declara a spe
 | `9d17dba` | Cobertura JPEG: entropia após RST não é lacuna |
 | `495559d` | Cabeçalho ISOBMFF inválido vira bytes não reconhecidos |
 | `007b84b` | Nota de entrega |
-| memória | O parser MP3 agrega contagens e retém só amostra, mudanças, lacunas e achados |
+| `3c5f202` | Memória do MP3: contagens agregadas, sem um objeto por quadro |
 
 ## Estado por ID
 
