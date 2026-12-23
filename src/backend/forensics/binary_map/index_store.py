@@ -99,6 +99,7 @@ def write_index(path: Path, payload: dict) -> None:
         )
         node_rows = []
         span_rows = []
+        frames = payload.get("frames") or {}
         for node in payload["nodes"]:
             ranges = node["ranges"]
             start = min((r[0] for r in ranges), default=None)
@@ -117,6 +118,8 @@ def write_index(path: Path, payload: dict) -> None:
             leaf = int(node["children_count"] == 0)
             for offset, length in ranges:
                 span_rows.append((node["id"], span_bin(offset, offset + length), offset, offset + length, leaf))
+            for offset, length in frames.get(node["id"], ()):
+                span_rows.append((node["id"], span_bin(offset, offset + length), offset, offset + length, 1))
         conn.executemany(f"INSERT INTO nodes VALUES ({','.join('?' * len(_NODE_COLUMNS))})", node_rows)
         conn.executemany("INSERT INTO spans VALUES (?,?,?,?,?)", span_rows)
         conn.executemany(
@@ -267,15 +270,36 @@ def _series_page(conn, parent_id, cursor, limit) -> list[dict]:
     return out
 
 
-def _span_rows(conn: sqlite3.Connection, start: int, end: int, leaf_only: bool):
+def descendants(conn: sqlite3.Connection, parent_id: int, limit: int) -> list[dict]:
+    """Primeira página de filhos do nó e dos itens abaixo dele, nível a nível, até o limite de linhas."""
+    pages = []
+    queue = [parent_id]
+    used = 0
+    for current in queue:
+        if used >= limit:
+            break
+        items = children(conn, current, 0, 500)
+        if not items:
+            continue
+        pages.append({"parent": current, "nodes": items, "total": count_children(conn, current), "cursor": 0})
+        used += len(items)
+        queue.extend(item["id"] for item in items if item["id"] > 0 and item["children_count"])
+    return pages
+
+
+def _span_rows(conn: sqlite3.Connection, start: int, end: int, leaf_only: bool) -> dict[int, list[list[int]]]:
+    """Trechos por nó que tocam o intervalo."""
     clauses = " OR ".join("(bin BETWEEN ? AND ?)" for _ in BIN_SHIFTS)
     params: list[int] = []
     for lo, hi in _bins_for(start, end):
         params.extend((lo, hi))
-    sql = f"SELECT DISTINCT node_id FROM spans WHERE ({clauses}) AND lo < ? AND hi > ?"
+    sql = f"SELECT node_id, lo, hi FROM spans WHERE ({clauses}) AND lo < ? AND hi > ?"
     if leaf_only:
         sql += " AND leaf = 1"
-    return [row[0] for row in conn.execute(sql, (*params, end, start)).fetchall()]
+    out: dict[int, list[list[int]]] = {}
+    for node_id, lo, hi in conn.execute(sql, (*params, end, start)):
+        out.setdefault(node_id, []).append([lo, hi - lo])
+    return out
 
 
 def _nodes_by_ids(conn: sqlite3.Connection, ids: list[int]) -> list[dict]:
@@ -289,7 +313,7 @@ def _nodes_by_ids(conn: sqlite3.Connection, ids: list[int]) -> list[dict]:
 
 def node_at(conn: sqlite3.Connection, offset: int) -> list[dict]:
     """Nós que contêm o byte, do mais específico ao mais amplo."""
-    hits = _nodes_by_ids(conn, _span_rows(conn, offset, offset + 1, leaf_only=False))
+    hits = _nodes_by_ids(conn, list(_span_rows(conn, offset, offset + 1, leaf_only=False)))
     hits.sort(key=lambda node: (sum(length for _, length in node["ranges"]), -node["id"]))
     return hits
 
@@ -313,9 +337,9 @@ def path_to(conn: sqlite3.Connection, node: dict, cache: dict | None = None) -> 
 
 
 def overlay_fields(conn: sqlite3.Connection, start: int, end: int) -> tuple[list[dict], bool]:
-    ids = _span_rows(conn, start, end, leaf_only=True)
-    truncated = len(ids) > OVERLAY_FIELD_CAP
-    nodes = _nodes_by_ids(conn, sorted(ids)[:OVERLAY_FIELD_CAP])
+    spans = _span_rows(conn, start, end, leaf_only=True)
+    truncated = len(spans) > OVERLAY_FIELD_CAP
+    nodes = _nodes_by_ids(conn, sorted(spans)[:OVERLAY_FIELD_CAP])
     cache: dict = {}
     paths = {node["id"]: path_to(conn, node, cache) for node in nodes}
     path_ids = sorted({item["id"] for path in paths.values() for item in path})
@@ -334,7 +358,8 @@ def overlay_fields(conn: sqlite3.Connection, start: int, end: int) -> tuple[list
             {
                 "id": node["id"],
                 "name": node["label"],
-                "ranges": node["ranges"],
+                # Nó com filhos entra só pela moldura, no trecho pedido.
+                "ranges": sorted(spans[node["id"]]) if node["children_count"] else node["ranges"],
                 "category": node["category"],
                 "status": node["status"],
                 "display": node["display"],

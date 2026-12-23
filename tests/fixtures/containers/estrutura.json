@@ -1,0 +1,8 @@
+{
+  "laudo": "123/2026",
+  "perito": {"nome": "Ana \"Nina\" João", "matricula": 42, "ativo": true},
+  "itens": [
+    {"id": 1, "arquivo": "gravação.opus", "duracao": 3.02, "tags": []},
+    {"id": 2, "arquivo": "foto.jpg", "duracao": null, "tags": ["a", "b"]}
+  ]
+}

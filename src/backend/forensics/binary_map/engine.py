@@ -99,6 +99,8 @@ def build_map(path: str | Path, filename: str = "", expected_sha256: str | None 
             "summary": builder.summary,
             "mtime": src.mtime(),
         }
+        if builder.frames:
+            payload["frames"] = builder.frames
         return payload
 
 

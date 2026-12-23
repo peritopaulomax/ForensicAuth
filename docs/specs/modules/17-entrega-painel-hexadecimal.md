@@ -25,7 +25,8 @@ A primeira entrega foi revista no mesmo dia. Esta seção vale mais que o regist
 | Busca longa | Parava em 5 s | Continua em job, com progresso e cancelamento | `test_search_continues_as_job_after_immediate_window`, `test_long_operation_becomes_job_with_progress_and_cancel` |
 | Comparação | Só bytes | Também por estrutura, alinhada (decisão D10) | `test_compare_structure_by_field` |
 | Templates | Caixa de texto; resultado não aparecia na tela | Campo criado pela seleção, valor lido na hora, árvore e bytes coloridos | `test_hex_ksy.py`, `templateModel.test.ts`, `templateReveal.test.ts` |
-| Versão do leitor | Fixa | `READER_BUNDLE_VERSION` 2.1.0; teste exige versão nova quando o resultado muda | `test_reader_result_change_requires_version_bump` |
+| XML e JSON | JSON em um nó só; XML em lista plana de marcações, até 5.000 | Árvore aninhada com a posição de cada chave, atributo e valor; arquivo quebrado mostra o que foi lido até o erro; limites de 32 MB, 300 mil itens e 500 níveis | `test_hex_textual.py`, `treeModel.test.ts` |
+| Versão do leitor | Fixa | `READER_BUNDLE_VERSION` 2.2.0; teste exige versão nova quando o resultado muda | `test_reader_result_change_requires_version_bump` |
 | Acesso | Aba dentro das técnicas | Botão em cada evidência e derivado, "Ver nos bytes" nos achados, volta à origem | `hexNav.test.tsx`, `hexFiles.test.ts`, `test_derivative_gets_same_acl_and_hash_check_as_original` |
 | Testes | Gravavam em `data/results` | Diretório temporário, com guarda que falha se `data/` mudar | commit `823e1bb` |
 

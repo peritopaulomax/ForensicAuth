@@ -378,3 +378,13 @@ def test_compare_structure_by_field(client, db_session, sample_case, test_user, 
     consequence = {d["path"].split(" › ")[-1] for d in result["field_differences"] if d["consequence"]}
     assert consequence == {"Sequência", "Granule", "CRC"}
     assert result["field_counts"]["consequence"] == 21
+
+
+def test_json_tree_opens_several_levels_in_one_call(client, db_session, sample_case, test_user, auth_headers):
+    path = HEX.parent / "containers" / "estrutura.json"
+    evidence = _ready(client, auth_headers, db_session, sample_case, test_user, path)
+    url = f"{API}/{evidence.id}/nodes/expand"
+    pages = client.get(url, params={"parent": 1, "limit": 300}, headers=auth_headers).json()["pages"]
+    assert [n["label"] for n in pages[0]["nodes"]] == ["laudo", "perito", "itens"]
+    assert [n["label"] for n in pages[1]["nodes"]] == ["nome", "matricula", "ativo"]
+    assert client.get(url, params={"parent": 1, "limit": 99_999}, headers=auth_headers).status_code == 422

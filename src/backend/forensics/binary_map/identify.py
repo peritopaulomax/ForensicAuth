@@ -19,15 +19,18 @@ EXT_BY_FORMAT = {
     "jbig2": {".jb2", ".jbig2"},
     "pdf": {".pdf"},
     "zip": {".zip", ".docx", ".xlsx"},
-    "xml": {".xml", ".xmp"},
-    "json": {".json"},
+    "xml": {".xml", ".xmp", ".svg", ".plist", ".kml", ".gpx", ".xsd", ".xsl", ".rss"},
+    "json": {".json", ".geojson"},
 }
 
 
 def identify(src: ByteSource, filename: str = "") -> dict:
     head = src.read(0, min(64, src.size))
     fmt = "unknown"
-    if head.startswith(b"OggS"):
+    marked = _marked_text(head)
+    if marked:
+        fmt = marked
+    elif head.startswith(b"OggS"):
         fmt = "ogg_opus"
     elif head.startswith(b"ID3") or _mp3_sync(head):
         fmt = "mp3"
@@ -63,6 +66,15 @@ def identify(src: ByteSource, filename: str = "") -> dict:
         ext = "." + filename.rsplit(".", 1)[-1].lower()
     mismatch = bool(ext and fmt != "unknown" and ext not in EXT_BY_FORMAT.get(fmt, set()) and not _ext_ok(fmt, ext))
     return {"format": fmt, "extension": ext, "extension_mismatch": mismatch}
+
+
+def _marked_text(head: bytes) -> str | None:
+    """XML ou JSON que começa com BOM. Antes do MP3: FF FE também parece sincronismo de áudio."""
+    for mark, encoding in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if head.startswith(mark):
+            text = head[len(mark) :].decode(encoding, "ignore").lstrip()
+            return {"<": "xml", "{": "json", "[": "json"}.get(text[:1])
+    return None
 
 
 def _ext_ok(fmt: str, ext: str) -> bool:

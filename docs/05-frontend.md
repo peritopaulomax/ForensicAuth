@@ -106,6 +106,7 @@ Casos `storage_mode=peritus`: na execução de técnicas, a UI lista “Arquivos
 
 - Uma seleção governa árvore, bytes, inspetor, mapa e abas. Selecionar um byte não recarrega estrutura nem achados.
 - O topo nunca conclui além do que foi lido: "Leitura parcial" com o ponto examinado, "Estrutura identificada" com o percentual não detalhado, ou "Tudo identificado" só quando todo byte foi interpretado (`coverageText`).
+- XML e JSON abrem em árvore aninhada, já expandida, com cor por tipo e botões Expandir e Recolher. Clicar em qualquer byte, inclusive chaves, vírgulas e marcações, leva ao item dono dele.
 - Template não aprovado mostra faixa na tela e marca no quadro de prova. O autor usa o próprio rascunho; o administrador aprova ou devolve.
 - A primeira abertura de um arquivo cria um índice em `RESULTS_DIR/hex-index`. Ele é descartável; marcações e templates ficam no banco.
 

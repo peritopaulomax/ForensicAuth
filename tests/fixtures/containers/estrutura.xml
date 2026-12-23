@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Exportação de exemplo -->
+<laudo numero="123/2026" xmlns:x="urn:exemplo">
+  <perito matricula="42">Ana &amp; João</perito>
+  <itens>
+    <item id="1"><nome>gravação.opus</nome><tamanho>29144</tamanho></item>
+    <item id="2"><nome>foto.jpg</nome><tamanho>5230</tamanho><obs/></item>
+  </itens>
+  <x:nota>Texto com <b>destaque</b> no meio</x:nota>
+  <script><![CDATA[if (a < b) { }]]></script>
+</laudo>

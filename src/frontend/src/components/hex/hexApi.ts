@@ -230,6 +230,11 @@ export async function getNodePages(id: string, around: number[]) {
   return (await call(() => api.get<{ pages: NodePage[] }>(`${base(id)}/nodes/pages?${query}`))).data.pages;
 }
 
+/** Vários níveis abaixo de um nó, até o limite de linhas. */
+export async function getExpanded(id: string, parent: number, limit: number) {
+  return (await call(() => api.get<{ pages: NodePage[] }>(`${base(id)}/nodes/expand`, { params: { parent, limit } }))).data.pages;
+}
+
 export async function getNodesAt(id: string, offset: number, signal?: AbortSignal) {
   return (
     await call(() =>

@@ -11,6 +11,9 @@ interface Props {
   ready: boolean;
   selectedId: number | null;
   preparing: React.ReactNode;
+  /** XML e JSON: valores coloridos por tipo e botões de abrir e fechar tudo. */
+  document?: boolean;
+  onExpandAll?: () => void;
   onPick: (node: HexNode) => void;
   onPickHit: (hit: SearchHit) => void;
 }
@@ -28,7 +31,17 @@ function nodeOffset(node: HexNode): number | null {
   return node.ranges.length ? node.ranges[0][0] : null;
 }
 
-export default function StructureTree({ evidenceId, model, ready, selectedId, preparing, onPick, onPickHit }: Props) {
+export default function StructureTree({
+  evidenceId,
+  model,
+  ready,
+  selectedId,
+  preparing,
+  document: isDocument,
+  onExpandAll,
+  onPick,
+  onPickHit,
+}: Props) {
   const scRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(400);
@@ -190,14 +203,16 @@ export default function StructureTree({ evidenceId, model, ready, selectedId, pr
             style={{ backgroundColor: fieldColor(node.category, node.status, null) }}
             title={unknown ? "Não identificado" : undefined}
           />
-          <span title={node.label}>{node.label}</span>
+          <span title={node.label} className={isDocument ? `k-${node.type}` : undefined}>
+            {node.type === "xml_element" ? `<${node.label}>` : node.label}
+          </span>
           {node.has_finding ? (
             <span className="fl" title="Contém achado" aria-label="Contém achado">
               !
             </span>
           ) : null}
         </span>
-        <span className="mut" title={node.display}>
+        <span className={isDocument ? `v-${node.type}${node.children_count ? " mut" : ""}` : "mut"} title={node.display}>
           {node.display}
         </span>
         <span className="m">{offset != null ? hx(offset, 5) : ""}</span>
@@ -206,7 +221,7 @@ export default function StructureTree({ evidenceId, model, ready, selectedId, pr
   }
 
   return (
-    <section className="pane" aria-label="Estrutura">
+    <section className={`pane${isDocument ? " hx-docu" : ""}`} aria-label="Estrutura">
       <div className="h">
         <b>Estrutura</b>
         <input
@@ -217,6 +232,16 @@ export default function StructureTree({ evidenceId, model, ready, selectedId, pr
           onChange={(e) => setFilter(e.target.value)}
           disabled={!ready}
         />
+        {isDocument ? (
+          <>
+            <button type="button" className="b" disabled={!ready} title="Abrir todos os níveis" onClick={onExpandAll}>
+              Expandir
+            </button>
+            <button type="button" className="b" disabled={!ready} title="Fechar todos os níveis" onClick={() => model?.collapse()}>
+              Recolher
+            </button>
+          </>
+        ) : null}
       </div>
       <div className="th">
         <span>Campo</span>

@@ -1,4 +1,4 @@
-import { getNodePages, getNodes, type HexNode, type PathItem } from "./hexApi";
+import { getExpanded, getNodePages, getNodes, type HexNode, type PathItem } from "./hexApi";
 
 export const PAGE = 500;
 
@@ -134,6 +134,26 @@ export class TreeModel {
       this.open.add(id);
       if (id > 0 && !this.kids.has(id)) await this.loadPage(id, 0);
     } else this.open.delete(id);
+    this.changed();
+  }
+
+  /** Abre o nó e os níveis abaixo dele. Devolve quantos itens vieram. */
+  async expand(id: number, limit: number): Promise<number> {
+    const pages = await getExpanded(this.evidenceId, id, limit);
+    let count = 0;
+    for (const page of pages) {
+      this.store(page.parent, page);
+      if (page.parent != null) this.open.add(page.parent);
+      count += page.nodes.length;
+    }
+    this.changed();
+    return count;
+  }
+
+  /** Fecha tudo abaixo da raiz do arquivo. */
+  collapse() {
+    const root = this.kids.get(null)?.ids[0];
+    for (const id of [...this.open]) if (id > 0 && id !== root) this.open.delete(id);
     this.changed();
   }
 

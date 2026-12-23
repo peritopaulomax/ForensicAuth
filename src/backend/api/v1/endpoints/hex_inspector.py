@@ -22,6 +22,7 @@ from forensics.binary_map.identify import identify
 from forensics.binary_map.index_store import (
     children,
     count_children,
+    descendants,
     get_node,
     index_path,
     meta,
@@ -353,6 +354,23 @@ def node_pages(
             total = count_children(conn, parent)
             pages.append({"parent": parent, "nodes": items, "total": total, "cursor": cursor})
         return {"pages": pages}
+    finally:
+        conn.close()
+
+
+@router.get("/{evidence_id}/nodes/expand")
+def nodes_expand(
+    evidence_id: uuid.UUID,
+    parent: int,
+    limit: int = Query(300, ge=1, le=3000),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Vários níveis abaixo de um nó num pedido só, para abrir a árvore já expandida."""
+    evidence = _evidence(db, evidence_id, user)
+    conn, _info = _require_index(evidence)
+    try:
+        return {"pages": descendants(conn, parent, limit)}
     finally:
         conn.close()
 

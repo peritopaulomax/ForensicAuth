@@ -1,11 +1,9 @@
-"""Leitores de PNG, TIFF, BMP, AAC, TS, JP2, JBIG2, PDF, ZIP, XML e JSON."""
+"""Leitores de PNG, TIFF, BMP, AAC, TS, JP2, JBIG2, PDF e ZIP."""
 
 from __future__ import annotations
 
-import json
 import struct
 import zlib
-from xml.parsers import expat
 
 from forensics.binary_map.builder import MapBuilder
 from forensics.binary_map.source import ByteSource
@@ -290,75 +288,6 @@ def read_zip(src: ByteSource, builder: MapBuilder) -> None:
         offset += 1
     if offset < src.size:
         builder.coverage.paint(offset, src.size - offset, "unknown")
-
-
-def read_xml(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "xml", "XML", "document", [[0, src.size]], paint=False, spec_ref="XML")
-    if src.size > 32 * 1024 * 1024:
-        builder.partial = True
-        builder.stop_reason = "XML acima de 32 MB não é expandido em nós"
-        builder.coverage.paint(0, src.size, "opaque")
-        return
-    data = src.read(0, src.size)
-    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
-        builder.finding("GEN_UNKNOWN", "medium", "XML com DOCTYPE ou ENTITY; entidades externas não são resolvidas", [[0, min(64, src.size)]])
-    parser = expat.ParserCreate()
-    parser.StartElementHandler = lambda name, attrs: None
-    try:
-        parser.Parse(data, True)
-    except expat.ExpatError as exc:
-        builder.finding("GEN_SIZE", "medium", f"XML malformado: {exc}", [[0, src.size]])
-        builder.coverage.paint(0, src.size, "invalid")
-        return
-    # posições por varredura de tags
-    offset = 0
-    count = 0
-    while count < 5000:
-        start = data.find(b"<", offset)
-        if start < 0:
-            break
-        end = data.find(b">", start)
-        if end < 0:
-            builder.coverage.paint(start, src.size - start, "invalid")
-            break
-        builder.add(root, f"tag_{count}", "Marcação", "xml_tag", [[start, end - start + 1]], spec_ref="XML")
-        offset = end + 1
-        count += 1
-    if offset < src.size:
-        builder.coverage.paint(offset, src.size - offset, "opaque")
-
-
-def read_json(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "json", "JSON", "document", [[0, src.size]], paint=False, spec_ref="RFC 8259")
-    if src.size > 32 * 1024 * 1024:
-        builder.partial = True
-        builder.stop_reason = "JSON acima de 32 MB"
-        builder.coverage.paint(0, src.size, "opaque")
-        return
-    data = src.read(0, src.size)
-    try:
-        text = data.decode("utf-8")
-        json.loads(text)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        builder.finding("GEN_SIZE", "medium", f"JSON inválido: {exc}", [[0, src.size]])
-        builder.coverage.paint(0, src.size, "invalid")
-        return
-    builder.add(root, "value", "Valor raiz", "json", [[0, src.size]], status="field", spec_ref="RFC 8259")
-    # chaves repetidas
-    if text.count("{") and _duplicate_keys(text):
-        builder.finding("GEN_OVERLAP", "low", "Objeto JSON com chave repetida", [[0, src.size]], nature="interpretation")
-
-
-def _duplicate_keys(text: str) -> bool:
-    def hook(pairs):
-        keys = [k for k, _ in pairs]
-        if len(keys) != len(set(keys)):
-            hook.found = True
-        return dict(pairs)
-
-    hook.found = False
-    json.loads(text, object_pairs_hook=hook)
-    return bool(hook.found)
 
 
 def read_unknown(src: ByteSource, builder: MapBuilder) -> None:

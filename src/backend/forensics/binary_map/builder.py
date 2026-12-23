@@ -25,6 +25,8 @@ class MapBuilder:
         self.nodes: list[dict] = []
         self.findings: list[dict] = []
         self.series: list[dict] = []
+        # Bytes que pertencem a um nó com filhos e a nenhum dos filhos dele.
+        self.frames: dict[int, list[list[int]]] = {}
         self.time_marks: list[dict] = []
         self.units: list[dict] = []
         self.summary: dict = {}

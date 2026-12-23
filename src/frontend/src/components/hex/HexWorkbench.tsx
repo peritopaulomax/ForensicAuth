@@ -54,9 +54,16 @@ interface Props {
   initial?: { offset: number; length: number } | null;
 }
 
+/** Formatos com cor por tipo de valor e botões de abrir e fechar tudo. */
+const DOCUMENT_FORMATS = new Set(["xml", "json"]);
+/** Destes, os que abrem já expandidos. */
+const OPEN_EXPANDED = new Set(["xml", "json"]);
+const OPEN_ROWS = 300;
+const EXPAND_ROWS = 3000;
+
 type Phase = "loading" | "preparing" | "ready" | "failed";
 
-const FORMAT_NAMES: Record<string, string> = { ogg_opus: "Ogg/Opus", mp3: "MP3", isobmff: "MP4", jpeg: "JPEG" };
+const FORMAT_NAMES: Record<string, string> = { ogg_opus: "Ogg/Opus", mp3: "MP3", isobmff: "MP4", jpeg: "JPEG", xml: "XML", json: "JSON" };
 
 interface Hit {
   offset: number;
@@ -140,14 +147,21 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   const [searching, setSearching] = useState<{ progress: number } | null>(null);
   const [hitNote, setHitNote] = useState("");
   const searchHandle = useRef<JobHandle<unknown> | null>(null);
+  const size = info?.file_size ?? 0;
+  const ready = phase === "ready";
+  const isDocument = DOCUMENT_FORMATS.has(info?.format ?? "");
+  const opensExpanded = OPEN_EXPANDED.has(info?.format ?? "");
   const [layout, setLayout] = useState({ wl: 380, wr: 300, hd: 238 });
+
+  // Árvore mais larga, para o nome e o valor caberem.
+  useEffect(() => {
+    if (isDocument) setLayout((l) => (l.wl === 380 ? { ...l, wl: 420 } : l));
+  }, [isDocument]);
 
   const goRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const size = info?.file_size ?? 0;
-  const ready = phase === "ready";
   const bytes = useMemo(() => (info ? new ByteCache(evidenceId, info.file_size) : null), [evidenceId, info?.file_size]);
   const overlay = useMemo(() => (info && ready ? new OverlayCache(evidenceId, info.file_size) : null), [evidenceId, info?.file_size, ready]);
   const tree = useMemo(() => (ready ? new TreeModel(evidenceId) : null), [evidenceId, ready]);
@@ -249,14 +263,27 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
       .loadPage(null, 0)
       .then(async () => {
         const root = tree.roots()[0];
-        if (root) await tree.toggle(root.id, true);
+        if (!root) return;
+        if (opensExpanded) await tree.expand(root.id, OPEN_ROWS);
+        else await tree.toggle(root.id, true);
       })
       .catch((err) => live && setFailure(toHexError(err)));
     return () => {
       live = false;
       stats.cancel();
     };
-  }, [ready, tree, evidenceId]);
+  }, [ready, tree, evidenceId, opensExpanded]);
+
+  const expandAll = useCallback(async () => {
+    const root = tree?.roots()[0];
+    if (!tree || !root) return;
+    try {
+      const count = await tree.expand(root.id, EXPAND_ROWS);
+      if (count >= EXPAND_ROWS) say(`Arquivo grande: abertos os primeiros ${N(count)} itens`);
+    } catch (err) {
+      say(toHexError(err).message);
+    }
+  }, [tree, say]);
 
   const scrollTo = useCallback(
     (offset: number, force = false) => {
@@ -994,6 +1021,8 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
               ready={ready}
               selectedId={node?.id ?? null}
               preparing={phase === "preparing" ? preparingView : "Estrutura indisponível."}
+              document={isDocument}
+              onExpandAll={() => void expandAll()}
               onPick={pick}
               onPickHit={(hit) => hit.node_id != null && void pickById(hit.node_id, hit.offset)}
             />

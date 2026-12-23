@@ -370,6 +370,47 @@
   font-size: 13px;
 }
 
+/* XML e JSON: nome e valor com cor por tipo */
+.hexwb .hx-docu .h .b {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+.hexwb .hx-docu .th,
+.hexwb .hx-docu .tr {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr) 50px;
+}
+.hexwb .hx-docu .tr {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.hexwb .hx-docu .tr:not(.s) .k-xml_element,
+.hexwb .hx-docu .tr:not(.s) .k-json_object,
+.hexwb .hx-docu .tr:not(.s) .k-json_array {
+  color: #1d4f91;
+  font-weight: 600;
+}
+.hexwb .hx-docu .tr:not(.s) .k-xml_attribute {
+  color: var(--amb);
+}
+.hexwb .hx-docu .tr:not(.s) .k-xml_comment,
+.hexwb .hx-docu .tr:not(.s) .v-xml_comment {
+  color: var(--mut);
+  font-style: italic;
+}
+.hexwb .hx-docu .tr:not(.s) .v-json_string,
+.hexwb .hx-docu .tr:not(.s) .v-xml_text,
+.hexwb .hx-docu .tr:not(.s) .v-xml_attribute,
+.hexwb .hx-docu .tr:not(.s) .v-xml_element:not(.mut) {
+  color: var(--ok);
+}
+.hexwb .hx-docu .tr:not(.s) .v-json_number {
+  color: #1d4ed8;
+}
+.hexwb .hx-docu .tr:not(.s) .v-json_literal {
+  color: #a21a6b;
+}
+
 /* bytes */
 .hexwb .hx-crumb {
   overflow-x: auto;
@@ -657,7 +698,7 @@
 }
 .hexwb .fd {
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr) auto;
+  grid-template-columns: 84px minmax(0, 1fr) auto;
   gap: 3px 12px;
   padding: 8px 0;
   border-bottom: 1px solid var(--ln);
