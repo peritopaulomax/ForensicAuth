@@ -142,3 +142,37 @@ def test_npz_display_keys_match_api_contract(tmp_path: Path):
         }
     assert len(payload["times"]) == 50
     assert len(payload["magnitude_db"]) == 30
+
+
+def test_spectrogram_bin_roundtrip(tmp_path: Path):
+    from forensics.audio.spectrogram_bin import (
+        pack_spectrogram_display_from_npz,
+        unpack_spectrogram_display,
+    )
+
+    times = np.linspace(0, 1, 50, dtype=np.float32)
+    freqs = np.linspace(0, 4000, 30, dtype=np.float32)
+    mag = np.arange(30 * 50, dtype=np.float32).reshape(30, 50)
+    path = tmp_path / "spectrogram_full.npz"
+    np.savez_compressed(
+        path,
+        times_display=times,
+        frequencies_display=freqs,
+        magnitude_db_display=mag,
+        sample_rate=np.int32(8000),
+        n_fft=np.int32(1024),
+        hop_length=np.int32(256),
+        stft_shape=np.asarray([30, 50], dtype=np.int32),
+        duration_sec=np.float32(1.0),
+        hop_adjusted=np.bool_(True),
+    )
+    packed = pack_spectrogram_display_from_npz(path)
+    unpacked = unpack_spectrogram_display(packed)
+    assert unpacked["n_freq"] == 30
+    assert unpacked["n_time"] == 50
+    assert unpacked["sample_rate"] == 8000
+    assert unpacked["n_fft"] == 1024
+    assert unpacked["hop_adjusted"] is True
+    np.testing.assert_allclose(unpacked["magnitude_db"], mag)
+    np.testing.assert_allclose(unpacked["times"], times)
+    np.testing.assert_allclose(unpacked["frequencies"], freqs)

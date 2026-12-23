@@ -3,6 +3,7 @@
 import os
 import struct
 import tempfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -76,7 +77,35 @@ class TestAudioSpectrogram:
         assert result["n_fft"] == 1024
         assert os.path.exists(result["interactive_html_path"])
         assert os.path.exists(result["spectrogram_path"])
+        assert os.path.exists(result["spectrogram_playback_path"])
         assert "display_decimation" in result
+
+    def test_spectrogram_playback_stereo_diff(self, tmp_path):
+        from core.plugins.audio_spectrogram_plugin import AudioSpectrogramPlugin
+
+        wav_path = tmp_path / "stereo.wav"
+        sr = 8000
+        t = np.linspace(0, 0.4, int(sr * 0.4), endpoint=False)
+        left = (0.4 * np.sin(2 * np.pi * 440 * t) * 32767).astype(np.int16)
+        right = (0.2 * np.sin(2 * np.pi * 440 * t) * 32767).astype(np.int16)
+        wavfile.write(str(wav_path), sr, np.column_stack([left, right]))
+
+        plugin = AudioSpectrogramPlugin()
+        result = plugin.analyze(
+            str(wav_path),
+            {
+                "fft_points": 8,
+                "window_type": "hamming",
+                "window_size_percent": 75,
+                "stereo_diff": True,
+            },
+        )
+        assert result["success"] is True
+        playback = Path(result["spectrogram_playback_path"])
+        assert playback.exists()
+        played_sr, played = wavfile.read(str(playback))
+        assert played_sr == sr
+        assert played.ndim == 1
 
 
 class TestAudioLTAS:

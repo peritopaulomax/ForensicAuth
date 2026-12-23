@@ -90,6 +90,7 @@ _BASE_ARTIFACT_MAPPINGS: list[tuple[str, str]] = [
     ("spectrogram_path", "spectrogram_full.npz"),
     ("spectrogram_png_path", "spectrogram.png"),
     ("spectrogram_snapshot_path", "spectrogram_snapshot.png"),
+    ("spectrogram_playback_path", "playback.wav"),
     ("enf_overlay_html_path", "enf_overlay.html"),
     ("levels_overlay_html_path", "levels_overlay.html"),
     ("dc_overlay_html_path", "dc_overlay.html"),

@@ -9,6 +9,7 @@ import numpy as np
 from core.forensic_plugin import ForensicPlugin
 from forensics.audio.audio_plotly_util import get_analyzer, write_plot_html
 from forensics.audio.spectrogram_export import write_spectrogram_png
+from forensics.audio.spectrogram_playback import write_playback_wav
 from forensics.audio.spectrogram_scipy import load_mono_audio
 from core.plugins.audio_plugin_helpers import run_legacy
 from core.progress import pop_progress_callback, report_progress
@@ -46,6 +47,8 @@ class AudioSpectrogramPlugin(ForensicPlugin):
             def _run(wav_path: str, result_dir: Path) -> Dict[str, Any]:
                 report_progress(progress_cb, 10, "Carregando audio…")
                 audio, sr = load_mono_audio(wav_path, resample_rate)
+                playback_path = result_dir / "playback.wav"
+                write_playback_wav(playback_path, audio, sr)
 
                 def job_progress(pct: int, msg: str) -> None:
                     report_progress(progress_cb, pct, msg)
@@ -98,6 +101,7 @@ class AudioSpectrogramPlugin(ForensicPlugin):
                     "interactive_html_path": str(html_path),
                     "spectrogram_png_path": str(png_path),
                     "spectrogram_path": str(npz_path),
+                    "spectrogram_playback_path": str(playback_path),
                     "display_decimation": out["display_decimation"],
                     "stft_meta": out["stft_meta"],
                 }

@@ -12,6 +12,7 @@ import SpectrogramPlot, {
   type SpectrogramFullData,
   type SpectrogramPlotHandle,
 } from "@/components/SpectrogramPlot";
+import { parseSpectrogramBinary } from "@/lib/spectrogramBinary";
 import { useForensicJob } from "@/hooks/useForensicJob";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
@@ -45,6 +46,8 @@ const TECHNIQUE: Record<AudioTab, string> = {
   ltas: "audio_ltas",
 };
 
+import { evidenceChartName } from "@/lib/evidenceLabel";
+import type { Evidence } from "@/types/api";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import {
   appendOverlayLayer,
@@ -134,7 +137,8 @@ export default function AudioForensicsHub({
   const [windowSizePct, setWindowSizePct] = useState(75);
   const [specResample, setSpecResample] = useState("");
   const [spectrogramAutoRefresh, setSpectrogramAutoRefresh] = useState(true);
-  const [decimateDisplay, setDecimateDisplay] = useState(false);
+  const [dbMin, setDbMin] = useState(-120);
+  const [dbMax, setDbMax] = useState(0);
 
   const spectrogramPlotRef = useRef<SpectrogramPlotHandle>(null);
   const compareOverlayRef = useRef<AudioOverlayPlotHandle>(null);
@@ -169,6 +173,7 @@ export default function AudioForensicsHub({
   const [comparePlotUrls, setComparePlotUrls] = useState<Partial<Record<CompareTab, string>>>({});
   const [exportJobByTab, setExportJobByTab] = useState<Partial<Record<CompareTab, string>>>({});
   const [spectrogramData, setSpectrogramData] = useState<SpectrogramFullData | null>(null);
+  const [spectrogramAudioUrl, setSpectrogramAudioUrl] = useState<string | null>(null);
   const [colorscale, setColorscale] = useState<SpectrogramColorscale>(DEFAULT_SPECTROGRAM_COLORSCALE);
   const [ltasUrls, setLtasUrls] = useState<{
     normal: string | null;
@@ -202,7 +207,8 @@ export default function AudioForensicsHub({
     Object.values(ltasUrls).forEach((u) => {
       if (u) URL.revokeObjectURL(u);
     });
-  }, [comparePlotUrls, ltasUrls]);
+    if (spectrogramAudioUrl) URL.revokeObjectURL(spectrogramAudioUrl);
+  }, [comparePlotUrls, ltasUrls, spectrogramAudioUrl]);
 
   const activePlotUrl = isCompareTab(tab) ? comparePlotUrls[tab] ?? null : null;
 
@@ -254,6 +260,7 @@ export default function AudioForensicsHub({
     setComparePlotUrls({});
     setExportJobByTab({});
     setSpectrogramData(null);
+    setSpectrogramAudioUrl(null);
     setLtasUrls({ normal: null, sixDb: null, sorted: null, derivative: null });
   }
 
@@ -299,12 +306,33 @@ export default function AudioForensicsHub({
     jobId: string,
     jobResult: Record<string, unknown>
   ): Promise<SpectrogramFullData> {
-    const response = await api.get<SpectrogramFullData>(`/analysis/${jobId}/result/spectrogram-display`);
+    const response = await api.get<ArrayBuffer>(`/analysis/${jobId}/result/spectrogram-display.bin`, {
+      responseType: "arraybuffer",
+    });
+    const parsed = parseSpectrogramBinary(response.data);
     return {
-      ...response.data,
+      ...parsed,
       window_type: String(jobResult.window_type ?? ""),
       window_size_percent: Number(jobResult.window_size_percent ?? 0),
     };
+  }
+
+  async function loadSpectrogramAudioUrl(jobId: string): Promise<string | null> {
+    try {
+      const response = await api.get(`/analysis/${jobId}/result/file`, {
+        params: { filename: "playback.wav" },
+        responseType: "blob",
+      });
+      return URL.createObjectURL(new Blob([response.data], { type: "audio/wav" }));
+    } catch {
+      if (!evidenceId) return null;
+      try {
+        const fallback = await api.get(`/evidences/${evidenceId}/file`, { responseType: "blob" });
+        return URL.createObjectURL(fallback.data);
+      } catch {
+        return null;
+      }
+    }
   }
 
   async function handleSaveJobDerivative(artifactFilename: string, label: string) {
@@ -325,6 +353,7 @@ export default function AudioForensicsHub({
         headers: { "Content-Type": "multipart/form-data" },
       });
 
+      const view = spectrogramPlotRef.current?.getViewState();
       await save(currentJobId, "spectrogram_snapshot.png", "espectrograma", {
         fft_points: fftExp,
         window_type: windowType,
@@ -332,6 +361,20 @@ export default function AudioForensicsHub({
         resample_rate: specResample ? Number(specResample) : null,
         colorscale,
         stereo_diff: stereoDiff,
+        db_min: view?.dbMin ?? dbMin,
+        db_max: view?.dbMax ?? dbMax,
+        view_t0: view?.viewT0 ?? null,
+        view_t1: view?.viewT1 ?? null,
+        view_f0: view?.viewF0 ?? null,
+        view_f1: view?.viewF1 ?? null,
+        selection_start: view?.selectionStart ?? null,
+        selection_end: view?.selectionEnd ?? null,
+        selection_f0: view?.selectionF0 ?? null,
+        selection_f1: view?.selectionF1 ?? null,
+        canvas_height: view?.canvasHeight ?? null,
+        layout_mode: view?.layoutMode ?? "spectrogram",
+        loop: view?.loop ?? false,
+        display_interpolation: view?.displayInterpolation ?? "bilinear_when_upsampled",
       });
     } catch {
     }
@@ -439,6 +482,20 @@ export default function AudioForensicsHub({
     [onSelectEvidence]
   );
 
+  useEffect(() => {
+    if (!evidenceId) return;
+    let cancelled = false;
+    api
+      .get<Evidence>(`/evidences/${evidenceId}`)
+      .then((res) => {
+        if (!cancelled) setSelectedFilename(evidenceChartName(res.data));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [evidenceId]);
+
   async function loadHtml(jobId: string, filename: string): Promise<string> {
     const response = await api.get(`/analysis/${jobId}/result/file?filename=${encodeURIComponent(filename)}`, {
       responseType: "blob",
@@ -498,6 +555,10 @@ export default function AudioForensicsHub({
     if (tab === "spectrogram") {
       if (!keepSpectrogramVisible) {
         setSpectrogramData(null);
+        setSpectrogramAudioUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return null;
+        });
       }
     } else if (tab === "ltas") {
       if (!retainForComparison) {
@@ -542,6 +603,11 @@ export default function AudioForensicsHub({
             } catch {
             }
           } else if (tab === "spectrogram") {
+            const nextAudio = await loadSpectrogramAudioUrl(jobId);
+            setSpectrogramAudioUrl((prev) => {
+              if (prev) URL.revokeObjectURL(prev);
+              return nextAudio;
+            });
             setSpectrogramData(await loadSpectrogramDisplay(jobId, jobResult));
           } else if (tab === "enf") {
             const htmlUrl = await loadHtml(jobId, "interactive.html");
@@ -1032,20 +1098,38 @@ export default function AudioForensicsHub({
                   ))}
                 </select>
               </label>
-              <label style={checkRow}>
+              <label style={{ ...lbl, maxWidth: 220 }}>
+                Piso (dB)
                 <input
-                  type="checkbox"
-                  checked={decimateDisplay}
-                  onChange={(e) => setDecimateDisplay(e.target.checked)}
+                  type="range"
+                  min={-120}
+                  max={-10}
+                  step={1}
+                  value={dbMin}
+                  onChange={(e) => setDbMin(Math.min(Number(e.target.value), dbMax - 1))}
                 />
-                Decimar exibição (max-pool 2000×512)
+                <span style={hint}>{dbMin} dB</span>
+              </label>
+              <label style={{ ...lbl, maxWidth: 220 }}>
+                Teto (dB)
+                <input
+                  type="range"
+                  min={-40}
+                  max={0}
+                  step={1}
+                  value={dbMax}
+                  onChange={(e) => setDbMax(Math.max(Number(e.target.value), dbMin + 1))}
+                />
+                <span style={hint}>{dbMax} dB</span>
               </label>
             </div>
             <SpectrogramPlot
               ref={spectrogramPlotRef}
               data={spectrogramData}
+              audioUrl={spectrogramAudioUrl}
               colorscale={colorscale}
-              decimateDisplay={decimateDisplay}
+              dbMin={dbMin}
+              dbMax={dbMax}
               height={560}
             />
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from core.result_handlers import (
     has_preview_handler,
     has_snapshot_handler,
     load_display_data,
+    load_spectrogram_display_bin,
     preview,
     store_snapshot,
 )
@@ -409,6 +410,9 @@ def get_job_result_file(
             detail="Job ainda nao completado",
         )
 
+    if Path(filename).name != filename:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Nome de arquivo invalido")
+
     settings = get_settings()
     file_path = _job_result_dir(job, settings) / filename
 
@@ -439,6 +443,8 @@ def get_job_result_file(
         media_type = "text/plain; charset=utf-8"
     elif file_path.suffix.lower() == ".json":
         media_type = "application/json"
+    elif file_path.suffix.lower() == ".wav":
+        media_type = "audio/wav"
 
     return FileResponse(str(file_path), media_type=media_type)
 
@@ -472,6 +478,36 @@ def get_spectrogram_display_data(
         )
 
     return JSONResponse(load_display_data(job.technique, result_dir))
+
+
+@router.get("/analysis/{job_id}/result/spectrogram-display.bin")
+def get_spectrogram_display_bin(
+    job_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Grade STFT em float32 little-endian para o visualizador canvas."""
+    job = get_accessible_job(db, job_id, current_user)
+
+    if job.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Job ainda nao completado",
+        )
+    if job.technique != "audio_spectrogram":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Display binario disponivel apenas para audio_spectrogram",
+        )
+
+    settings = get_settings()
+    result_dir = _job_result_dir(job, settings)
+    results_dir = Path(settings.RESULTS_DIR).resolve()
+    if not result_dir.resolve().is_relative_to(results_dir):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Acesso negado")
+
+    payload = load_spectrogram_display_bin(result_dir)
+    return Response(content=payload, media_type="application/octet-stream")
 
 
 @router.get("/analysis/{job_id}/result/audio-plot-data")
