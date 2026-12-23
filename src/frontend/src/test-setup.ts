@@ -10,3 +10,14 @@ Object.defineProperty(globalThis, 'localStorage', {
   },
   writable: true,
 })
+
+// O jsdom não tem IntersectionObserver. Nos testes nada entra na tela: as miniaturas não carregam.
+class IntersectionObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return []
+  }
+}
+Object.defineProperty(globalThis, 'IntersectionObserver', { value: IntersectionObserverStub, writable: true })
