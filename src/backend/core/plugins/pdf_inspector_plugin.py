@@ -7,6 +7,7 @@ from typing import Any, Dict, Tuple
 
 from core.forensic_plugin import ForensicPlugin
 from core.job_staging import job_artifact_dir
+from core.progress import pop_progress_callback, report_progress
 from forensics.pdf.inspector.document import PdfOpenError
 from forensics.pdf.run_pdf_inspector import run_pdf_inspector
 
@@ -28,12 +29,11 @@ class PDFInspectorPlugin(ForensicPlugin):
 
     def analyze(self, evidence_path: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
         tmpdir = job_artifact_dir(parameters, fallback_subdir="pdf_inspector_tmp")
-        reporter = parameters.get("_progress_reporter")
+        on_progress = pop_progress_callback(parameters)
         password = parameters.get("password") or ""
 
         def report(pct: int, msg: str) -> None:
-            if callable(reporter):
-                reporter(pct, msg)
+            report_progress(on_progress, pct, msg)
 
         try:
             out = run_pdf_inspector(

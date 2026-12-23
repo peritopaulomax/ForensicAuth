@@ -8,6 +8,7 @@ from typing import Any, Dict, Tuple
 
 from core.forensic_plugin import ForensicPlugin
 from core.job_staging import job_artifact_dir
+from core.progress import pop_progress_callback, report_progress
 from core.metadata.jpeg_structure_compare import build_comparison_report, build_positional_grid_report, build_similarity_matrix
 from core.metadata.jpeg_structure_dump import is_jpeg_file
 from core.metadata.jpeg_structure_grid_export import (
@@ -89,11 +90,10 @@ class JpegStructureComparePlugin(ForensicPlugin):
     def analyze(self, evidence_path: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
         result_dir = job_artifact_dir(parameters, fallback_subdir="jpeg_structure_compare")
 
-        reporter = parameters.get("_progress_reporter")
+        on_progress = pop_progress_callback(parameters)
 
         def report(pct: int, msg: str) -> None:
-            if callable(reporter):
-                reporter(pct, msg)
+            report_progress(on_progress, pct, msg)
 
         mode = parameters.get("mode", "positional")
 
