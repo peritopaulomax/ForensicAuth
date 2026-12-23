@@ -8,7 +8,9 @@ import {
   urlWithoutJob,
   type ActiveAnalysisRecord,
 } from "@/lib/activeAnalysisStorage";
+import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import api from "@/services/api";
+import type { Evidence } from "@/types/api";
 import { cancelAnalysisJob } from "@/services/analysis";
 
 export default function AnalysisNavigationGuard() {
@@ -74,9 +76,9 @@ export default function AnalysisNavigationGuard() {
     void Promise.all(
       unique.map(async (evidenceId) => {
         try {
-          const res = await api.get<{ original_filename?: string }>(`/evidences/${evidenceId}`);
+          const res = await api.get<Evidence>(`/evidences/${evidenceId}`);
           if (cancelled || !res.data.original_filename) return;
-          setEvidenceNames((prev) => ({ ...prev, [evidenceId]: res.data.original_filename as string }));
+          setEvidenceNames((prev) => ({ ...prev, [evidenceId]: evidenceDisplayName(res.data) }));
         } catch {
           /* mantém a fila sem o nome */
         }

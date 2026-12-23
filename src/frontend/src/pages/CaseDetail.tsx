@@ -25,6 +25,8 @@ import {
   summarizeCaseReferences,
   uploadEvidence,
   updateEvidenceGroupLabel,
+  updateEvidenceItemLabel,
+  assignMissingEvidenceLabels,
   bulkUpdateEvidenceGroupLabel,
   type CaseReferencesResponse,
 } from "@/services/evidence";
@@ -44,6 +46,7 @@ import {
   questionedGroupLabel,
   uniqueQuestionedLabels,
 } from "@/lib/questionedGroupLabel";
+import { evidenceItemLabel } from "@/lib/evidenceLabel";
 import { useFileListViewMode } from "@/lib/fileListViewMode";
 import type {
   CaseDetail,
@@ -137,6 +140,7 @@ export default function CaseDetail() {
   const [forensicRefreshToken, setForensicRefreshToken] = useState(0);
   const [evidencePageByType, setEvidencePageByType] = useState<Record<string, number>>({});
   const [uploadGroupLabel, setUploadGroupLabel] = useState("");
+  const [uploadEvidenceLabel, setUploadEvidenceLabel] = useState("");
   const [bulkLabelInput, setBulkLabelInput] = useState("");
   const [labelBusy, setLabelBusy] = useState(false);
 
@@ -339,11 +343,18 @@ export default function CaseDetail() {
 
     let uploadSucceeded = false;
     try {
+      const customLabel = fileArray.length === 1 ? uploadEvidenceLabel.trim() : "";
       const settled = await Promise.allSettled(
         fileArray.map(async (file) => {
-          const ev = await uploadEvidence(caseId, file, rotulo, (percent) => {
-            setUploadProgress((prev) => ({ ...prev, [file.name]: percent }));
-          });
+          const ev = await uploadEvidence(
+            caseId,
+            file,
+            rotulo,
+            (percent) => {
+              setUploadProgress((prev) => ({ ...prev, [file.name]: percent }));
+            },
+            customLabel || undefined
+          );
           return { file, evidence: ev };
         })
       );
@@ -384,7 +395,53 @@ export default function CaseDetail() {
       if (uploadSucceeded) {
         setForensicRefreshToken((t) => t + 1);
         // Mantem o rotulo preenchido para novos uploads do mesmo grupo.
+        setUploadEvidenceLabel("");
       }
+    }
+  }
+
+  async function handleRenameEvidenceItemLabel(ev: Evidence) {
+    if (isLocked || !caseId) return;
+    const current = evidenceItemLabel(ev);
+    const next = window.prompt(
+      "Rotulo da evidencia (ex.: Q1, PDF1). O nome original do arquivo permanece:",
+      current
+    );
+    if (next == null) return;
+    const rotulo = next.trim();
+    if (!rotulo) {
+      setError("Rotulo da evidencia nao pode ser vazio.");
+      return;
+    }
+    if (rotulo === current) return;
+    setLabelBusy(true);
+    setError("");
+    try {
+      const updated = await updateEvidenceItemLabel(ev.id, rotulo);
+      setEvidences((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+      setForensicRefreshToken((t) => t + 1);
+    } catch (err: unknown) {
+      setError(parseApiError(err, "Erro ao alterar rotulo da evidencia"));
+    } finally {
+      setLabelBusy(false);
+    }
+  }
+
+  async function handleAssignMissingEvidenceLabels() {
+    if (!caseId || isLocked) return;
+    setLabelBusy(true);
+    setError("");
+    try {
+      const updated = await assignMissingEvidenceLabels(caseId);
+      if (updated.length > 0) {
+        const byId = new Map(updated.map((e) => [e.id, e]));
+        setEvidences((prev) => prev.map((e) => byId.get(e.id) || e));
+        setForensicRefreshToken((t) => t + 1);
+      }
+    } catch (err: unknown) {
+      setError(parseApiError(err, "Erro ao atribuir rotulos das evidencias"));
+    } finally {
+      setLabelBusy(false);
     }
   }
 
@@ -1029,6 +1086,55 @@ export default function CaseDetail() {
                 <option key={label} value={label} />
               ))}
             </datalist>
+            <label
+              style={{
+                display: "block",
+                fontSize: "0.82rem",
+                color: "#374151",
+                marginBottom: "0.35rem",
+                maxWidth: 420,
+              }}
+            >
+              Rotulo da evidencia (opcional; um arquivo)
+              <input
+                type="text"
+                value={uploadEvidenceLabel}
+                onChange={(e) => setUploadEvidenceLabel(e.target.value)}
+                placeholder="Ex.: Q1, PDF1 — vazio gera Q1, Q2…"
+                disabled={uploading || labelBusy}
+                maxLength={64}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  marginTop: 4,
+                  padding: "0.4rem 0.55rem",
+                  borderRadius: 6,
+                  border: "1px solid #d1d5db",
+                  fontSize: "0.85rem",
+                }}
+              />
+            </label>
+            {evidences.some((e) => !evidenceItemLabel(e)) && (
+              <button
+                type="button"
+                onClick={() => void handleAssignMissingEvidenceLabels()}
+                disabled={labelBusy}
+                style={{
+                  marginBottom: "0.75rem",
+                  marginRight: "0.5rem",
+                  padding: "0.4rem 0.75rem",
+                  background: "#e0e7ff",
+                  color: "#3730a3",
+                  border: "1px solid #c7d2fe",
+                  borderRadius: 6,
+                  cursor: labelBusy ? "wait" : "pointer",
+                  fontSize: "0.8rem",
+                  fontWeight: 600,
+                }}
+              >
+                Atribuir Q1, Q2… aos {evidences.filter((e) => !evidenceItemLabel(e)).length} sem rotulo da evidencia
+              </button>
+            )}
             {evidences.some((e) => questionedGroupLabel(e) === "Sem rotulo") && (
               <button
                 type="button"
@@ -1400,6 +1506,50 @@ export default function CaseDetail() {
                     showPlayBadge={ev.file_type === "video"}
                   />
                 </div>
+                {evidenceItemLabel(ev) ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!isLocked) void handleRenameEvidenceItemLabel(ev);
+                    }}
+                    disabled={isLocked || labelBusy}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      cursor: isLocked ? "default" : "pointer",
+                      fontSize: "0.82rem",
+                      fontWeight: 700,
+                      color: "#1a1a2e",
+                      padding: 0,
+                      textAlign: "left",
+                    }}
+                    title={isLocked ? evidenceItemLabel(ev) : "Alterar rotulo da evidencia"}
+                  >
+                    {evidenceItemLabel(ev)}
+                  </button>
+                ) : !isLocked ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleRenameEvidenceItemLabel(ev);
+                    }}
+                    disabled={labelBusy}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      cursor: "pointer",
+                      fontSize: "0.72rem",
+                      color: "#3730a3",
+                      textDecoration: "underline",
+                      padding: 0,
+                      textAlign: "left",
+                    }}
+                  >
+                    Definir rotulo da evidencia
+                  </button>
+                ) : null}
                 <span
                   style={{
                     fontSize: "0.78rem",
@@ -1462,8 +1612,8 @@ export default function CaseDetail() {
             const labelGroups = groupQuestionedByLabel(sectionEvs);
             const isAudioSection = fileType === "audio";
             const evidenceGridColumns = isAudioSection
-              ? "40px minmax(120px, 1.3fr) 72px 100px 88px 80px 68px minmax(70px, 0.9fr) 72px 130px 76px 72px"
-              : "40px 1.8fr 100px 120px 140px 80px 76px 72px";
+              ? "40px 72px minmax(120px, 1.3fr) 72px 100px 88px 80px 68px minmax(70px, 0.9fr) 72px 130px 76px 72px"
+              : "40px 72px 1.6fr 100px 120px 140px 80px 76px 72px";
             const metaCell: CSSProperties = {
               fontSize: "0.8rem",
               color: "#6b7280",
@@ -1536,9 +1686,10 @@ export default function CaseDetail() {
             }}
           >
             <span></span>
+            <span>ID</span>
             <span>Nome</span>
             <span>Tipo</span>
-            <span>Rotulo</span>
+            <span>Grupo</span>
             {isAudioSection && (
               <>
                 <span>Taxa</span>
@@ -1586,6 +1737,28 @@ export default function CaseDetail() {
                 onClick={(e) => e.stopPropagation()}
                 style={{ cursor: "pointer" }}
               />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!isLocked) void handleRenameEvidenceItemLabel(ev);
+                }}
+                disabled={isLocked || labelBusy}
+                style={{
+                  ...metaCell,
+                  background: "none",
+                  border: "none",
+                  cursor: isLocked ? "default" : "pointer",
+                  color: "#1a1a2e",
+                  fontWeight: 700,
+                  textDecoration: isLocked ? "none" : "underline",
+                  textAlign: "left",
+                  padding: 0,
+                }}
+                title={isLocked ? evidenceItemLabel(ev) || "—" : "Alterar rotulo da evidencia"}
+              >
+                {evidenceItemLabel(ev) || "definir"}
+              </button>
               <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", minWidth: 0 }}>
                 <EvidenceFilePreview
                   evidenceId={ev.id}

@@ -16,6 +16,7 @@ import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { listCaseEvidences } from "@/services/evidence";
+import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import type { Evidence } from "@/types/api";
 import { imageSelectorListMaxHeight } from "@/styles/listHeights";
@@ -421,7 +422,7 @@ export default function JpegStructureCompareAnalysis() {
                   checked={selectedIds.has(img.id)}
                   onChange={() => toggleSelect(img.id)}
                 />
-                <span className="jpeg-compare-select-item__name">{img.original_filename}</span>
+                <span className="jpeg-compare-select-item__name">{evidenceDisplayName(img)}</span>
               </label>
             ))}
           </div>

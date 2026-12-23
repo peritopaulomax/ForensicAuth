@@ -41,7 +41,7 @@ Definidas em `src/App.tsx` (paths aproximados):
 |------|--------|
 | `/login`, `/primeiro-acesso` | Público |
 | `/`, `/dashboard` | Lista / dashboard de casos |
-| `/cases/new`, `/cases/:caseId`, `/cases/:caseId/edit` | CRUD / detalhe (banner de integridade, paginação e **rótulos de questionados**) |
+| `/cases/new`, `/cases/:caseId`, `/cases/:caseId/edit` | CRUD / detalhe (banner de integridade, paginação, **rótulos de grupo** e **rótulo curto da evidência**) |
 | `/analysis`, `/analysis/run` | Hubs de análise |
 | `/cases/:caseId/analysis/:techniqueId` | Router de técnica |
 | `/cases/:caseId/analysis/image-group/:groupId` | Grupo de imagem |
@@ -51,7 +51,7 @@ Definidas em `src/App.tsx` (paths aproximados):
 
 ## Technique registry (fluxo UI → API)
 
-O mapa **técnica → página React** está em `src/frontend/src/config/techniqueRegistry.tsx`.
+O mapa **técnica → página React** está em `src/frontend/src/config/techniqueRegistry.tsx`. Seletores e matrizes de análise citam o rótulo curto da evidência; o arquivo original permanece no hover e na legenda.
 
 ```mermaid
 flowchart TB
@@ -63,7 +63,7 @@ flowchart TB
   JOB --> UI[mapas / scores / LR]
 ```
 
-O job ativo fica em `sessionStorage` (`forensicauth:active-analysis`) e no query `job`. Ao voltar à mesma tela, técnica, evidência e parâmetros, a tela retoma o acompanhamento sozinha, sem criar outro job. Enquanto o job roda nesta tela, a navegação interna abre um modal: continuar esperando, abrir o destino em outra aba, sair e cancelar, ou sair e deixar o job seguir. Na troca de evidência, a outra aba abre a mesma técnica com a evidência escolhida e sem o `job` anterior. Se o perito sai e deixa o job seguir, o job entra numa **fila** em `sessionStorage` (`forensicauth:detached-queue`, até 5 itens). A faixa lista todos os jobs em segundo plano com o **nome do arquivo**, a técnica e o progresso ou status final. A tela atual solta o acompanhamento: **Processar** e a troca de imagem ficam livres. Jobs novos “deixar seguir” **não apagam** os anteriores. **Voltar** e **Ver resultado** abrem a técnica/evidência/job em **nova aba** (o `sessionStorage` não é compartilhado entre abas; a nova aba retoma pelo `?job=`), para não perder o que está na tela atual — inclusive um resultado ainda não salvo como derivado. **Dispensar** só remove aquele item da fila. Se a fila estiver cheia, o modal avisa e não deixa enfileirar outro. A tela de destino com disparo automático, como a ELA, espera uma ação explícita antes de processar. Fechar ou recarregar a aba durante o processamento dispara o aviso nativo do navegador. Depois que a análise termina, a navegação segue livre: a maior parte do uso é exploratória e o derivado só é salvo quando o resultado importa. Se a troca de imagem ou de tela ficou esperando no modal e o job termina antes da escolha, a troca pedida é aplicada e o próximo **Processar** não reabre o modal. A conclusão não cria custódia; o derivado só existe depois de **Salvar como derivado**.
+O job ativo fica em `sessionStorage` (`forensicauth:active-analysis`) e no query `job`. Ao voltar à mesma tela, técnica, evidência e parâmetros, a tela retoma o acompanhamento sozinha, sem criar outro job. Enquanto o job roda nesta tela, a navegação interna abre um modal: continuar esperando, abrir o destino em outra aba, sair e cancelar, ou sair e deixar o job seguir. Na troca de evidência, a outra aba abre a mesma técnica com a evidência escolhida e sem o `job` anterior. Se o perito sai e deixa o job seguir, o job entra numa **fila** em `sessionStorage` (`forensicauth:detached-queue`, até 5 itens). A faixa lista todos os jobs em segundo plano com o **rótulo de exame e o nome do arquivo** (`Q1 · arquivo.pdf`), a técnica e o progresso ou status final. Seletores de evidência mostram o mesmo par; eixos e legendas de comparação usam só o rótulo curto quando ele existe. A tela atual solta o acompanhamento: **Processar** e a troca de imagem ficam livres. Jobs novos “deixar seguir” **não apagam** os anteriores. **Voltar** e **Ver resultado** abrem a técnica/evidência/job em **nova aba** (o `sessionStorage` não é compartilhado entre abas; a nova aba retoma pelo `?job=`), para não perder o que está na tela atual — inclusive um resultado ainda não salvo como derivado. **Dispensar** só remove aquele item da fila. Se a fila estiver cheia, o modal avisa e não deixa enfileirar outro. A tela de destino com disparo automático, como a ELA, espera uma ação explícita antes de processar. Fechar ou recarregar a aba durante o processamento dispara o aviso nativo do navegador. Depois que a análise termina, a navegação segue livre: a maior parte do uso é exploratória e o derivado só é salvo quando o resultado importa. Se a troca de imagem ou de tela ficou esperando no modal e o job termina antes da escolha, a troca pedida é aplicada e o próximo **Processar** não reabre o modal. A conclusão não cria custódia; o derivado só existe depois de **Salvar como derivado**.
 
 **Regra:** o `name` do plugin no backend deve casar (ou ter alias) com o ID no registry.
 

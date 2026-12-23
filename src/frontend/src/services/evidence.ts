@@ -22,11 +22,15 @@ export async function uploadEvidence(
   caseId: string,
   file: File,
   groupLabel: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  evidenceLabel?: string
 ): Promise<Evidence> {
   const formData = new FormData();
   formData.append("case_id", caseId);
   formData.append("group_label", groupLabel.trim());
+  if (evidenceLabel?.trim()) {
+    formData.append("evidence_label", evidenceLabel.trim());
+  }
   formData.append("file", file);
 
   const response = await api.post<Evidence>("/evidences/upload", formData, {
@@ -60,6 +64,23 @@ export async function updateEvidenceGroupLabel(
   const { data } = await api.patch<Evidence>(`/evidences/${evidenceId}/group-label`, {
     group_label: groupLabel.trim(),
   });
+  return data;
+}
+
+export async function updateEvidenceItemLabel(
+  evidenceId: string,
+  evidenceLabel: string
+): Promise<Evidence> {
+  const { data } = await api.patch<Evidence>(`/evidences/${evidenceId}/evidence-label`, {
+    evidence_label: evidenceLabel.trim(),
+  });
+  return data;
+}
+
+export async function assignMissingEvidenceLabels(caseId: string): Promise<Evidence[]> {
+  const { data } = await api.post<Evidence[]>(
+    `/cases/${caseId}/evidences/assign-evidence-labels`
+  );
   return data;
 }
 
@@ -144,12 +165,16 @@ export async function uploadGlobalReference(
   file: File,
   groupLabel: string,
   referenceType: "imagem" | "video" | "audio" | "pdf",
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  evidenceLabel?: string
 ): Promise<Evidence> {
   const formData = new FormData();
   formData.append("case_id", caseId);
   formData.append("group_label", groupLabel.trim());
   formData.append("reference_type", referenceType);
+  if (evidenceLabel?.trim()) {
+    formData.append("evidence_label", evidenceLabel.trim());
+  }
   formData.append("file", file);
 
   const response = await api.post<Evidence>("/evidences/global-reference-upload", formData, {

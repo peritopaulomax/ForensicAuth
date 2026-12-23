@@ -20,6 +20,7 @@ import {
   listCaseFingerprints,
   type PrnuFingerprintMeta,
 } from "@/services/prnu";
+import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import type { Evidence } from "@/types/api";
 import { prnuRefListMaxHeight, scrollableListStyle } from "@/styles/listHeights";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
@@ -580,7 +581,7 @@ export default function PRNUAnalysis() {
                     />
                     <EvidenceFilePreview evidenceId={ev.id} fileType={ev.file_type} size={40} />
                     <span>
-                      {ev.original_filename}
+                      {evidenceDisplayName(ev)}
                       <span style={{ display: "block", fontSize: "0.72rem", color: "#9ca3af" }}>
                         SHA {(ev.sha256 ?? "").slice(0, 12)}… · custodia
                       </span>

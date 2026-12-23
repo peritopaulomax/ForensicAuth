@@ -116,7 +116,7 @@ function ComparisonRows({
   dqtHover: DqtHoverHandlers;
 }) {
   const bg = ROW_BG[rowStatus(row)];
-  const label = row.label || row.filename || "—";
+  const label = row.filename || row.label || "—";
   const isInactiveRef = Boolean(row.inactive_reference);
   const canActivateRef = isInactiveRef && row.evidence_id && onSelectReferencePattern;
 

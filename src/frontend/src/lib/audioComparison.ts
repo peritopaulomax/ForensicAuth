@@ -114,11 +114,10 @@ export function tracesForOverlayLayer(
 
     const color =
       layer.bundle.traces.length > 1 ? (traceIdx % 2 === 0 ? c0 : c1) : c0;
+    const cite = file.trim() || `Áudio ${audioIndex + 1}`;
     const legendLabel =
-      layer.bundle.traces.length > 1
-        ? `Áudio ${audioIndex + 1} — ${shortTraceLabel(baseName)}`
-        : `Áudio ${audioIndex + 1}`;
-    const hoverName = `${legendLabel} — ${file}`;
+      layer.bundle.traces.length > 1 ? `${cite} — ${shortTraceLabel(baseName)}` : cite;
+    const hoverName = legendLabel;
 
     return {
       type: trace.type || "scatter",

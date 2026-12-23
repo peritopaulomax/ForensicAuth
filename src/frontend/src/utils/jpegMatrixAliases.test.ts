@@ -31,6 +31,33 @@ describe("buildMatrixDisplayLabels", () => {
     expect(display.legend.find((e) => e.alias === "R1")?.label).toBe("padrao_longo_nome.jpg");
   });
 
+  it("usa o rotulo de exame nos eixos e o arquivo na legenda", () => {
+    const data: JpegStructureMatrixPayload = {
+      mode: "with_reference",
+      reference_count: 1,
+      questioned_count: 1,
+      matrix: {
+        row_labels: ["R2"],
+        col_labels: ["Q3"],
+        row_filenames: ["padrao_longo_nome.jpg"],
+        col_filenames: ["questionado.jpg"],
+        rows: [
+          {
+            row_index: 0,
+            evidence_id: "ref-1",
+            label: "R2",
+            cells: [{ col_index: 0, matches: true, questioned_evidence_id: "q1", questioned_label: "Q3" }],
+          },
+        ],
+      },
+    };
+    const display = buildMatrixDisplayLabels(data);
+    expect(display.rowAliases).toEqual(["R2"]);
+    expect(display.colAliases).toEqual(["Q3"]);
+    expect(display.legend.find((e) => e.alias === "R2")?.label).toBe("padrao_longo_nome.jpg");
+    expect(display.legend.find((e) => e.alias === "Q3")?.label).toBe("questionado.jpg");
+  });
+
   it("gera aliases R/Q para linhas da grade posicional", () => {
     const data: JpegComparePayload = {
       reference_index: 0,

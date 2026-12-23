@@ -9,6 +9,7 @@ import { useActiveAnalysis } from "@/context/ActiveAnalysisContext";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
 import { listCaseEvidences } from "@/services/evidence";
+import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import type { Evidence } from "@/types/api";
 import { scrollableListStyle } from "@/styles/listHeights";
@@ -67,7 +68,9 @@ function parseJobResult(jobId: string, jobResult: Record<string, unknown>): Pars
 
 function evidenceLabel(videos: Evidence[], id: string | null): string {
   if (!id) return "—";
-  return videos.find((v) => v.id === id)?.original_filename || id.slice(0, 8);
+  const found = videos.find((v) => v.id === id);
+  if (!found) return id.slice(0, 8);
+  return evidenceDisplayName(found);
 }
 
 export default function IsoMediaStructureAnalysis() {

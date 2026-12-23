@@ -302,7 +302,7 @@ const _BASE_FORENSIC_TECHNIQUE_META: Record<string, ForensicTechniqueMeta> = {
     cardSubtitle: "Espectrograma, ENF, LTAS, níveis e DC local",
     detail:
       "Hub unificado de análises forenses de áudio. Oferece espectrograma interativo (comparação de evidências, " +
-      "escalas de cor e decimação), análise ENF (frequência nominal da rede elétrica), LTAS (Long-Term Average Spectrum), " +
+      "forma de onda, player, seleção de tempo e frequência, interpolação visual, troca oscilograma/espectrograma, atalhos de transporte e escalas de cor), análise ENF (frequência nominal da rede elétrica), LTAS (Long-Term Average Spectrum), " +
       "histograma de níveis de quantização e variação DC local por janela temporal.",
   },
   audio_enf: {

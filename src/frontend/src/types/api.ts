@@ -81,6 +81,8 @@ export interface Evidence {
   created_at: string;
   /** Rotulo de agrupamento (questionados ou referencias, conforme o endpoint). */
   group_label?: string;
+  /** Rotulo curto da evidencia em si (Q1, R1, PDF1). */
+  evidence_label?: string;
 }
 
 export interface DeletionTarget {

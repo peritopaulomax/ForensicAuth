@@ -19,6 +19,7 @@ import {
   type ReferenceGroup,
 } from "@/services/evidence";
 import type { Evidence } from "@/types/api";
+import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import { imageSelectorListMaxHeight, prnuRefListMaxHeight, scrollableListStyle } from "@/styles/listHeights";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
@@ -657,7 +658,7 @@ function VideoCheckboxList({
         >
           <input type="checkbox" checked={selectedIds.has(ev.id)} onChange={() => onToggle(ev.id)} />
           <EvidenceFilePreview evidenceId={ev.id} fileType={ev.file_type} size={40} />
-          <span>{ev.original_filename}</span>
+          <span>{evidenceDisplayName(ev)}</span>
         </label>
       ))}
     </div>

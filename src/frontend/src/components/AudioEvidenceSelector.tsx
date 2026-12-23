@@ -8,6 +8,7 @@ import PeritusAnalysisFileSection from "@/components/PeritusAnalysisFileSection"
 import SelectableEvidenceList from "@/components/SelectableEvidenceList";
 import { useFileListViewMode } from "@/lib/fileListViewMode";
 import { resolvePeritusFileForAnalysis } from "@/services/peritus";
+import { evidenceChartName, evidenceDisplayName } from "@/lib/evidenceLabel";
 import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import type { AudioTechnicalMetadata, Evidence } from "@/types/api";
 import {
@@ -122,7 +123,7 @@ export default function AudioEvidenceSelector({
             <EvidenceFileGrid
               items={evidences}
               selected={(ev) => vaSelectedId === ev.id && vaSelectionSource === "original"}
-              onSelect={(ev) => handleSelectVa(ev.id, "original", ev.original_filename)}
+              onSelect={(ev) => handleSelectVa(ev.id, "original", evidenceChartName(ev))}
               maxHeight={imageSelectorListMaxHeight}
               renderFooter={(ev) => {
                 const meta = mergeAudioMeta(metadataById[ev.id], audioMetaFromEvidence(ev.extra_metadata));
@@ -195,7 +196,7 @@ export default function AudioEvidenceSelector({
                         type="radio"
                         name="audio-evidence"
                         checked={selected}
-                        onChange={() => handleSelectVa(ev.id, "original", ev.original_filename)}
+                        onChange={() => handleSelectVa(ev.id, "original", evidenceChartName(ev))}
                         style={{ cursor: "pointer" }}
                       />
                       <span
@@ -207,9 +208,9 @@ export default function AudioEvidenceSelector({
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
                         }}
-                        title={ev.original_filename}
+                        title={evidenceDisplayName(ev)}
                       >
-                        🎵 {ev.original_filename}
+                        🎵 {evidenceDisplayName(ev)}
                       </span>
                       <span style={cellMuted} title={formatAudioSampleRate(meta.sample_rate_hz ?? null)}>
                         {formatAudioSampleRate(meta.sample_rate_hz ?? null)}
@@ -264,7 +265,7 @@ export default function AudioEvidenceSelector({
             source="derivative"
             onSelect={(id) => {
               const item = derivatives.find((d) => d.id === id);
-              handleSelectVa(id, "derivative", item?.original_filename || "");
+              handleSelectVa(id, "derivative", item ? evidenceChartName(item) : "");
             }}
             radioName="audio-derivative-evidence"
             badge="derivado"

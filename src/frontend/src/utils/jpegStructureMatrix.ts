@@ -23,6 +23,8 @@ export interface JpegStructureMatrixPayload {
   matrix?: {
     row_labels: string[];
     col_labels: string[];
+    row_filenames?: string[];
+    col_filenames?: string[];
     rows: JpegMatrixRow[];
   };
   reference_structures?: JpegStructureDump[];
@@ -47,6 +49,8 @@ export function parseJpegStructureMatrix(result: Record<string, unknown>): JpegS
     matrix: {
       row_labels: Array.isArray(m.row_labels) ? m.row_labels.map(String) : [],
       col_labels: m.col_labels.map(String),
+      row_filenames: Array.isArray(m.row_filenames) ? m.row_filenames.map(String) : undefined,
+      col_filenames: Array.isArray(m.col_filenames) ? m.col_filenames.map(String) : undefined,
       rows: m.rows as JpegMatrixRow[],
     },
     reference_structures: structures(result.reference_structures),

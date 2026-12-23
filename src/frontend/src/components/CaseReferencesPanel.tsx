@@ -5,14 +5,17 @@ import EvidenceFileGrid from "@/components/EvidenceFileGrid";
 import EvidenceFilePreview from "@/components/EvidenceFilePreview";
 import FileListViewHeader from "@/components/FileListViewHeader";
 import {
+  assignMissingEvidenceLabels,
   bulkUpdateEvidenceGroupLabel,
   downloadEvidenceFile,
   listCaseReferences,
+  updateEvidenceItemLabel,
   uploadGlobalReference,
   type CaseReferencesResponse,
   type GlobalReferenceGroup,
   type ReferenceGroup,
 } from "@/services/evidence";
+import { evidenceItemLabel } from "@/lib/evidenceLabel";
 import { useFileListViewMode } from "@/lib/fileListViewMode";
 import type { Evidence, EvidenceDeletionResult } from "@/types/api";
 import { referenceGroupListMaxHeight, scrollableListStyle } from "@/styles/listHeights";
@@ -92,12 +95,14 @@ function ReferenceFileActions({
 function ReferenceGroupList({
   group,
   onRequestDelete,
+  onRenameLabel,
   viewMode,
   selectedIds,
   onToggleSelect,
 }: {
   group: ReferenceGroup | GlobalReferenceGroup;
   onRequestDelete: (ev: Evidence) => void;
+  onRenameLabel: (ev: Evidence) => void;
   viewMode: "list" | "grid";
   selectedIds: Set<string>;
   onToggleSelect: (id: string) => void;
@@ -124,6 +129,25 @@ function ReferenceGroupList({
           maxHeight={referenceGroupListMaxHeight}
           renderFooter={(ev) => (
             <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRenameLabel(ev as Evidence);
+                }}
+                style={{
+                  background: "none",
+                  border: "none",
+                  cursor: "pointer",
+                  color: "#3730a3",
+                  fontSize: "0.72rem",
+                  padding: 0,
+                  textAlign: "left",
+                  textDecoration: "underline",
+                }}
+              >
+                {evidenceItemLabel(ev as Evidence) || "Definir rotulo"}
+              </button>
               <span style={{ fontSize: "0.68rem", color: "#6b7280" }}>{formatBytes(ev.file_size ?? 0)}</span>
               <ReferenceFileActions ev={ev as Evidence} onRequestDelete={onRequestDelete} />
             </>
@@ -141,7 +165,7 @@ function ReferenceGroupList({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "40px 1.8fr 100px 140px 90px",
+              gridTemplateColumns: "40px 72px 1.8fr 100px 140px 90px",
               gap: "0.5rem",
               padding: "0.6rem 1rem",
               background: "#f9fafb",
@@ -153,6 +177,7 @@ function ReferenceGroupList({
             }}
           >
             <span />
+            <span>ID</span>
             <span>Nome</span>
             <span>Tamanho</span>
             <span>SHA-256</span>
@@ -169,7 +194,7 @@ function ReferenceGroupList({
                 key={ev.id}
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "40px 1.8fr 100px 140px 90px",
+                  gridTemplateColumns: "40px 72px 1.8fr 100px 140px 90px",
                   gap: "0.5rem",
                   padding: "0.6rem 1rem",
                   alignItems: "center",
@@ -185,6 +210,27 @@ function ReferenceGroupList({
                   onChange={() => onToggleSelect(ev.id)}
                   onClick={(e) => e.stopPropagation()}
                 />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRenameLabel(ev as Evidence);
+                  }}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    cursor: "pointer",
+                    color: "#1a1a2e",
+                    fontWeight: 700,
+                    fontSize: "0.82rem",
+                    padding: 0,
+                    textAlign: "left",
+                    textDecoration: "underline",
+                  }}
+                  title="Alterar rotulo da evidencia"
+                >
+                  {evidenceItemLabel(ev as Evidence) || "definir"}
+                </button>
                 <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", minWidth: 0 }}>
                   <EvidenceFilePreview
                     evidenceId={ev.id}
@@ -232,6 +278,7 @@ export default function CaseReferencesPanel({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [groupLabel, setGroupLabel] = useState("");
+  const [uploadEvidenceLabel, setUploadEvidenceLabel] = useState("");
   const [referenceType, setReferenceType] = useState<"imagem" | "video" | "audio" | "pdf">("imagem");
   const [deleteTargets, setDeleteTargets] = useState<Evidence[]>([]);
   const [globalSelectedIds, setGlobalSelectedIds] = useState<Set<string>>(new Set());
@@ -363,6 +410,50 @@ export default function CaseReferencesPanel({
     }
   }
 
+  async function handleRenameEvidenceLabel(ev: Evidence) {
+    const current = evidenceItemLabel(ev);
+    const next = window.prompt(
+      "Rotulo da referencia (ex.: R1, PDF1). O nome original do arquivo permanece:",
+      current
+    );
+    if (next == null) return;
+    const rotulo = next.trim();
+    if (!rotulo) {
+      setActionError("Rotulo da evidencia nao pode ser vazio.");
+      return;
+    }
+    if (rotulo === current) return;
+    setLabelBusy(true);
+    setActionError(null);
+    try {
+      await updateEvidenceItemLabel(ev.id, rotulo);
+      await load();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Erro ao alterar rotulo da referencia";
+      setActionError(typeof msg === "string" ? msg : "Erro ao alterar rotulo da referencia");
+    } finally {
+      setLabelBusy(false);
+    }
+  }
+
+  async function handleAssignMissingEvidenceLabels() {
+    setLabelBusy(true);
+    setActionError(null);
+    try {
+      await assignMissingEvidenceLabels(caseId);
+      await load();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Erro ao atribuir rotulos das referencias";
+      setActionError(typeof msg === "string" ? msg : "Erro ao atribuir rotulos das referencias");
+    } finally {
+      setLabelBusy(false);
+    }
+  }
+
   async function handleUpload(files: FileList) {
     const label = groupLabel.trim();
     if (!label) {
@@ -375,10 +466,19 @@ export default function CaseReferencesPanel({
     setUploading(true);
     setUploadError(null);
     try {
+      const customLabel = filesArray.length === 1 ? uploadEvidenceLabel.trim() : "";
       for (const file of filesArray) {
-        await uploadGlobalReference(caseId, file, label, referenceType);
+        await uploadGlobalReference(
+          caseId,
+          file,
+          label,
+          referenceType,
+          undefined,
+          customLabel || undefined
+        );
       }
       setGroupLabel("");
+      setUploadEvidenceLabel("");
       await load();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || "Erro ao enviar referencia";
@@ -440,6 +540,17 @@ export default function CaseReferencesPanel({
             </datalist>
           </label>
           <label style={{ fontSize: "0.82rem", color: "#374151" }}>
+            Rotulo da evidencia (opcional; um arquivo)
+            <input
+              type="text"
+              value={uploadEvidenceLabel}
+              onChange={(e) => setUploadEvidenceLabel(e.target.value)}
+              placeholder="Ex.: R1 — vazio gera R1, R2…"
+              maxLength={64}
+              style={{ display: "block", width: "100%", marginTop: 4, padding: "0.35rem 0.5rem", borderRadius: 4, border: "1px solid #d1d5db" }}
+            />
+          </label>
+          <label style={{ fontSize: "0.82rem", color: "#374151" }}>
             Tipo de arquivo
             <select
               value={referenceType}
@@ -464,6 +575,27 @@ export default function CaseReferencesPanel({
           onFiles={handleUpload}
         />
         {uploadError && <p style={{ color: "#b91c1c", fontSize: "0.82rem", marginTop: "0.5rem" }}>{uploadError}</p>}
+        {(allGlobalFiles.some((ev) => !evidenceItemLabel(ev)) ||
+          pluginGroups.some((g) => g.files.some((ev) => !evidenceItemLabel(ev)))) && (
+          <button
+            type="button"
+            onClick={() => void handleAssignMissingEvidenceLabels()}
+            disabled={labelBusy}
+            style={{
+              marginTop: "0.75rem",
+              padding: "0.4rem 0.75rem",
+              background: "#e0e7ff",
+              color: "#3730a3",
+              border: "1px solid #c7d2fe",
+              borderRadius: 6,
+              cursor: labelBusy ? "wait" : "pointer",
+              fontSize: "0.8rem",
+              fontWeight: 600,
+            }}
+          >
+            Atribuir R1, R2… as referencias sem rotulo da evidencia
+          </button>
+        )}
       </div>
 
       {actionError && (
@@ -581,6 +713,7 @@ export default function CaseReferencesPanel({
               key={`global-${group.reference_type}-${group.group_label}`}
               group={group}
               onRequestDelete={requestDelete}
+              onRenameLabel={(ev) => void handleRenameEvidenceLabel(ev)}
               viewMode={viewMode}
               selectedIds={globalSelectedIds}
               onToggleSelect={toggleGlobalSelect}
@@ -599,6 +732,7 @@ export default function CaseReferencesPanel({
               key={`plugin-${group.technique}-${group.group_label}`}
               group={group}
               onRequestDelete={requestDelete}
+              onRenameLabel={(ev) => void handleRenameEvidenceLabel(ev)}
               viewMode={viewMode}
               selectedIds={pluginSelectedIds}
               onToggleSelect={togglePluginSelect}

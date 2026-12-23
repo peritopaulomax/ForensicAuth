@@ -3,6 +3,7 @@ import { AnalysisPanel, MessageBox } from "@/components/AnalysisPageShell";
 import EvidenceDropZone from "@/components/EvidenceDropZone";
 import EvidenceFileGrid from "@/components/EvidenceFileGrid";
 import FileListViewHeader from "@/components/FileListViewHeader";
+import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import { useFileListViewMode } from "@/lib/fileListViewMode";
 import {
   listCaseReferences,
@@ -147,7 +148,7 @@ export default function JpegStructureMatrixSection({
     setUploadingRefs(false);
   }
 
-  const questionedLabels = questionedEvidences.map((e) => e.original_filename).join(", ");
+  const questionedLabels = questionedEvidences.map((e) => evidenceDisplayName(e)).join(", ");
 
   return (
     <AnalysisPanel title="Modo de comparação" className="jpeg-structure-matrix-section">
@@ -316,7 +317,7 @@ function JpegRefCheckboxList({
       {items.map((ev) => (
         <label key={ev.id} className="jpeg-compare-select-item">
           <input type="checkbox" checked={selectedIds.has(ev.id)} onChange={() => onToggle(ev.id)} />
-          <span className="jpeg-compare-select-item__name">{ev.original_filename}</span>
+          <span className="jpeg-compare-select-item__name">{evidenceDisplayName(ev)}</span>
         </label>
       ))}
     </div>

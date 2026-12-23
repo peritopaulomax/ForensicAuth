@@ -8,6 +8,7 @@ import { paginateItems } from "@/lib/evidencePagination";
 import { useFileListSortMode } from "@/lib/fileListSortMode";
 import { useFileListViewMode } from "@/lib/fileListViewMode";
 import { sortEvidenceItems } from "@/lib/sortEvidenceItems";
+import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import { questionedGroupLabel } from "@/lib/questionedGroupLabel";
 import type { Evidence } from "@/types/api";
 import { imageSelectorListMaxHeight, scrollableListStyle } from "@/styles/listHeights";
@@ -138,7 +139,7 @@ export default function SelectableEvidenceList({
                 size={36}
               />
               <span style={{ minWidth: 0, flex: 1 }}>
-                {ev.original_filename}
+                {evidenceDisplayName(ev)}
                 {badge && (
                   <span style={{ marginLeft: "0.35rem", fontSize: "0.7rem", color: "#6b7280" }}>
                     ({badge})

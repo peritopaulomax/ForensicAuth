@@ -10,6 +10,7 @@ export interface EvidenceGridItem {
   file_size?: number;
   sha256?: string;
   extra_metadata?: Record<string, unknown>;
+  evidence_label?: string;
 }
 
 interface EvidenceFileGridProps<T extends EvidenceGridItem> {
@@ -83,6 +84,28 @@ export default function EvidenceFileGrid<T extends EvidenceGridItem>({
                 showPlayBadge={showPlayBadge?.(item)}
               />
             </div>
+            {typeof item.evidence_label === "string" && item.evidence_label.trim() ? (
+              <span
+                style={{
+                  fontSize: "0.82rem",
+                  fontWeight: 700,
+                  color: "#1a1a2e",
+                }}
+              >
+                {item.evidence_label.trim()}
+              </span>
+            ) : typeof item.extra_metadata?.evidence_label === "string" &&
+              String(item.extra_metadata.evidence_label).trim() ? (
+              <span
+                style={{
+                  fontSize: "0.82rem",
+                  fontWeight: 700,
+                  color: "#1a1a2e",
+                }}
+              >
+                {String(item.extra_metadata.evidence_label).trim()}
+              </span>
+            ) : null}
             <span
               style={{
                 fontSize: "0.78rem",

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import api from "@/services/api";
+import type { Evidence } from "@/types/api";
 import { useActiveAnalysis } from "@/context/ActiveAnalysisContext";
 import {
   matchesResumeTarget,
@@ -372,8 +374,8 @@ export function useForensicJob() {
         storedBefore?.evidenceId === evidenceId ? storedBefore.evidenceLabel : undefined;
       if (!evidenceLabel) {
         try {
-          const meta = await api.get<{ original_filename?: string }>(`/evidences/${evidenceId}`);
-          if (meta.data.original_filename) evidenceLabel = meta.data.original_filename;
+          const meta = await api.get<Evidence>(`/evidences/${evidenceId}`);
+          if (meta.data.original_filename) evidenceLabel = evidenceDisplayName(meta.data);
         } catch {
           /* a fila ainda funciona sem o nome */
         }
