@@ -103,6 +103,8 @@ python src/backend/tools/compare_custody_audits.py \
   --markdown "backup/releases/v${VER}/custody-audit-comparacao-v${VER}.md"
 ```
 
+**Fora do Docker** (checkout de desenvolvimento), rode a API, os workers e a auditoria com ambiente limpo (`env -i …`) a partir do próprio checkout. `UPLOAD_DIR`, `RESULTS_DIR` ou `PYTHONPATH` herdados de outro shell apontam para outra chave: o relatório sai com `local_key_fingerprint` diferente e todos os casos como `seal_invalid`, sem nada ter mudado no banco. Confira sempre `local_key_fingerprint` do relatório contra a impressão digital da subida anterior antes de interpretar o resultado.
+
 `compare_custody_audits.py` sai com código 1 se algum caso piorou: sumiu, subiu de gravidade, perdeu elo, teve hash de elo existente alterado ou ganhou assinatura inválida. **Caso pior = rollback** (seção abaixo).
 
 Situações e gravidade: `ok` (0); `origin_unconfirmed` e `divergence_acknowledged` (1); `origin_key_missing` (2: caso importado por VCP de versão que não guardava a chave de origem; o administrador recupera enviando o VCP original em `POST /api/v1/cases/{id}/origin-keys`, conferido pelo `package_sha256`); `links_invalid`, `seal_last_record_mismatch`, `seal_missing`, `seal_invalid`, `signatures_invalid` (3). Nada disso deve ser "consertado" alterando elos: compare com o dump `db-pre-v${VER}.sql.gz` e com VCPs exportados antes, e trate como incidente.
