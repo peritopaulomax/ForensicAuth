@@ -8,10 +8,16 @@ import {
   downloadForensicReport,
   downloadCustodyNarrativeReport,
   verifyRecord,
+  forensicStatusView,
+  recordSealDecision,
+  recoverOriginKeys,
+  TONE_COLORS,
   RECORD_TYPE_LABELS,
   type CustodyRecord,
   type ForensicIntegrityReport,
+  type VerifyChainResult,
 } from "@/services/audit";
+import { useAuthStore } from "@/store/authStore";
 import { getPeritusCaseMeta, ensurePeritusFilesCustody, type PeritusCaseMeta } from "@/services/peritus";
 import type { Evidence } from "@/types/api";
 
@@ -69,7 +75,16 @@ export default function CustodyPanel({
     id: string;
     valid: boolean;
     signatureValid: boolean | null;
+    signatureLabel: string | null;
+    signatureStatus: string | null;
   } | null>(null);
+  const isAdmin = useAuthStore((s) => s.user?.role === "admin");
+  const [chainResult, setChainResult] = useState<VerifyChainResult | null>(null);
+  const [sealJustification, setSealJustification] = useState("");
+  const [sealBusy, setSealBusy] = useState(false);
+  const [originFile, setOriginFile] = useState<File | null>(null);
+  const [originBusy, setOriginBusy] = useState(false);
+  const [adminMessage, setAdminMessage] = useState("");
 
   const loadRecords = useCallback(async () => {
     setLoading(true);
@@ -115,6 +130,7 @@ export default function CustodyPanel({
     try {
       const report = await verifyCaseForensic(caseId);
       setForensicReport(report);
+      setChainResult(report.chain);
     } catch {
       setError("Erro na verificacao forense completa");
     } finally {
@@ -160,6 +176,7 @@ export default function CustodyPanel({
     try {
       const result = await verifyCaseChain(caseId);
       setChainValid(result.valid);
+      setChainResult(result);
       if (!result.valid) {
         const idHint = result.first_invalid
           ? ` ${result.first_invalid.slice(0, 8)}…`
@@ -173,6 +190,8 @@ export default function CustodyPanel({
                 ? `Hash invalido no registro${idHint} — conteudo alterado ou adulterado.`
                 : result.reason === "invalid_genesis"
                   ? `Genesis da cadeia invalido (deve haver exatamente um registro inicial).`
+                  : result.reason?.startsWith("custody_seal_invalid")
+                  ? `O selo do caso nao fecha no ultimo elo (${result.reason.split(":")[1] ?? "selo"}): elo removido ou alterado por fora da aplicacao. O selo antigo foi preservado e os eventos seguintes continuam sendo gravados.`
                   : result.reason === "unlinked_custody_records"
                     ? `Registro(s) fora da cadeia criptografica${idHint}.`
                     : result.reason === "broken_chain_or_orphan"
@@ -201,6 +220,8 @@ export default function CustodyPanel({
         id: recordId,
         valid: result.valid,
         signatureValid: result.signature_valid ?? null,
+        signatureLabel: result.signature_status_label ?? null,
+        signatureStatus: result.signature_status ?? null,
       });
       if (!result.valid) {
         setError(
@@ -214,6 +235,52 @@ export default function CustodyPanel({
       setVerifyingRecordId(null);
     }
   }
+
+  function apiError(err: unknown, fallback: string): string {
+    const detail =
+      err && typeof err === "object" && "response" in err
+        ? (err as { response?: { data?: { detail?: unknown } } }).response?.data?.detail
+        : undefined;
+    return typeof detail === "string" ? detail : fallback;
+  }
+
+  async function handleSealDecision() {
+    setSealBusy(true);
+    setAdminMessage("");
+    try {
+      const result = await recordSealDecision(caseId, sealJustification.trim());
+      setChainResult(result.chain);
+      setChainValid(result.chain.valid);
+      setChainVerifyDetail(null);
+      setSealJustification("");
+      setAdminMessage("Decisao registrada em elo proprio. O selo antigo ficou guardado no elo.");
+      await loadRecords();
+    } catch (err) {
+      setAdminMessage(apiError(err, "Erro ao registrar a decisao"));
+    } finally {
+      setSealBusy(false);
+    }
+  }
+
+  async function handleRecoverOriginKeys() {
+    if (!originFile) return;
+    setOriginBusy(true);
+    setAdminMessage("");
+    try {
+      await recoverOriginKeys(caseId, originFile);
+      setOriginFile(null);
+      setAdminMessage("Chave(s) de origem registradas em elo proprio. Rode a verificacao forense de novo.");
+      await loadRecords();
+      setForensicReport(null);
+    } catch (err) {
+      setAdminMessage(apiError(err, "Erro ao conferir o VCP original"));
+    } finally {
+      setOriginBusy(false);
+    }
+  }
+
+  const sealDiverged = Boolean(chainResult?.reason?.startsWith("custody_seal_invalid"));
+  const originKeyMissing = (forensicReport?.signatures.origin_key_missing?.length ?? 0) > 0;
 
   const evidenceName = (id: string | null) => {
     if (!id) return null;
@@ -425,36 +492,63 @@ export default function CustodyPanel({
 
       {forensicReport && (() => {
         const failureDetail = forensicFailureSummary(forensicReport);
+        const view = forensicStatusView(forensicReport);
+        const colors = TONE_COLORS[view.tone];
+        const sigs = forensicReport.signatures;
         return (
         <div
+          data-testid="custody-forensic-report"
+          data-status={view.status}
           style={{
             padding: "0.75rem 1rem",
             borderRadius: "6px",
             marginBottom: "1rem",
-            background: forensicReport.valid ? "#ecfdf5" : "#fef2f2",
+            background: colors.bg,
+            border: `1px solid ${colors.border}`,
             fontSize: "0.85rem",
           }}
         >
-          <strong>
-            {forensicReport.valid
-              ? "Verificacao forense integra"
-              : "Verificacao forense com falhas"}
-          </strong>
-          {!forensicReport.valid && failureDetail && (
-            <p style={{ margin: "0.35rem 0 0", color: "#991b1b" }}>
-              {failureDetail}
+          <strong style={{ color: colors.fg }}>{view.title}</strong>
+          {view.status !== "verified" && (
+            <p style={{ margin: "0.35rem 0 0", color: colors.fg }}>
+              {view.status === "compromised" ? failureDetail : view.detail}
             </p>
           )}
           <ul style={{ margin: "0.5rem 0 0", paddingLeft: "1.25rem" }}>
             <li>Cadeia: {forensicReport.chain.valid ? "OK" : "Falha"}</li>
             <li>
-              Assinaturas Ed25519:{" "}
-              {forensicReport.signatures.invalid.length === 0
-                ? forensicReport.signatures.checked > 0
-                  ? `OK (${forensicReport.signatures.checked} conferida(s))`
-                  : "Nenhuma assinatura no registro"
-                : `${forensicReport.signatures.invalid.length} invalida(s) de ${forensicReport.signatures.checked}`}
+              Assinaturas Ed25519 ({sigs.checked}):{" "}
+              {sigs.checked === 0
+                ? "nenhuma assinatura no registro"
+                : [
+                    `${sigs.valid_local ?? sigs.checked - sigs.invalid.length} pela chave desta instalação`,
+                    (sigs.valid_origin?.length ?? 0) > 0 &&
+                      `${sigs.valid_origin?.length} pela chave de origem (origem não confirmada)`,
+                    (sigs.origin_key_missing?.length ?? 0) > 0 &&
+                      `${sigs.origin_key_missing?.length} com chave de origem ausente`,
+                    sigs.invalid.length > 0 &&
+                      `${sigs.invalid.length} inválida(s) (elos ${sigs.invalid.map((x) => x.chain_sequence).join(", ")})`,
+                  ]
+                    .filter(Boolean)
+                    .join("; ")}
             </li>
+            {sigs.local_key?.fingerprint_display && (
+              <li>
+                Chave desta instalação:{" "}
+                <span style={{ fontFamily: "monospace", fontSize: "0.75rem" }}>
+                  {sigs.local_key.fingerprint_display}
+                </span>
+              </li>
+            )}
+            {(sigs.origin_keys ?? []).map((key) => (
+              <li key={key.fingerprint}>
+                Chave de origem{key.label ? ` (${key.label})` : ""}:{" "}
+                <span style={{ fontFamily: "monospace", fontSize: "0.75rem" }}>
+                  {key.fingerprint_display ?? key.fingerprint}
+                </span>
+                {key.source_record_type === "origin_keys_recovered" && " — informada pelo administrador"}
+              </li>
+            ))}
             <li>
               Arquivos: {forensicReport.files.hash_mismatch.length} divergencia(s),{" "}
               {forensicReport.files.missing.length} ausente(s)
@@ -487,6 +581,70 @@ export default function CustodyPanel({
           {chainValid
             ? "Cadeia integra — encadeamento e hashes conferem; nenhuma alteracao detectada."
             : chainVerifyDetail || "Cadeia comprometida — possivel adulteracao ou corrupcao."}
+        </div>
+      )}
+
+      {isAdmin && (sealDiverged || originKeyMissing || adminMessage) && (
+        <div
+          data-testid="custody-admin-actions"
+          style={{
+            padding: "0.75rem 1rem",
+            borderRadius: "6px",
+            marginBottom: "1rem",
+            border: "1px solid #d1d5db",
+            background: "#f9fafb",
+            fontSize: "0.85rem",
+            display: "grid",
+            gap: "0.75rem",
+          }}
+        >
+          <strong>Ações do administrador</strong>
+          {sealDiverged && (
+            <div style={{ display: "grid", gap: "0.4rem" }}>
+              <span>
+                Registrar decisão sobre o selo divergente. A decisão entra como elo próprio, guarda o selo
+                antigo e o caso passa a mostrar a divergência como reconhecida. Nenhum elo existente é alterado.
+              </span>
+              <textarea
+                value={sealJustification}
+                onChange={(e) => setSealJustification(e.target.value)}
+                placeholder="O que foi verificado e por que a divergência é aceita (mínimo de 10 caracteres)"
+                rows={3}
+                style={{ fontSize: "0.85rem", padding: "0.4rem", borderRadius: 6, border: "1px solid #d1d5db" }}
+              />
+              <button
+                type="button"
+                onClick={handleSealDecision}
+                disabled={sealBusy || sealJustification.trim().length < 10}
+                style={{ justifySelf: "start", padding: "0.4rem 0.75rem", borderRadius: 6, border: "none", background: "#991b1b", color: "#fff", cursor: "pointer", fontSize: "0.8rem" }}
+              >
+                {sealBusy ? "Registrando…" : "Registrar decisão"}
+              </button>
+            </div>
+          )}
+          {originKeyMissing && (
+            <div style={{ display: "grid", gap: "0.4rem" }}>
+              <span>
+                Informar o VCP original da importação. Ele é conferido pelo SHA-256 do pacote registrado na
+                importação; só entram as chaves que conferem elos importados.
+              </span>
+              <input
+                type="file"
+                accept=".zip,.vcp"
+                data-testid="origin-vcp-input"
+                onChange={(e) => setOriginFile(e.target.files?.[0] ?? null)}
+              />
+              <button
+                type="button"
+                onClick={handleRecoverOriginKeys}
+                disabled={originBusy || !originFile}
+                style={{ justifySelf: "start", padding: "0.4rem 0.75rem", borderRadius: 6, border: "none", background: "#1a1a2e", color: "#fff", cursor: "pointer", fontSize: "0.8rem" }}
+              >
+                {originBusy ? "Conferindo…" : "Conferir VCP original"}
+              </button>
+            </div>
+          )}
+          {adminMessage && <span data-testid="custody-admin-message">{adminMessage}</span>}
         </div>
       )}
 
@@ -707,16 +865,28 @@ export default function CustodyPanel({
                           padding: "0.5rem 0.65rem",
                           borderRadius: 6,
                           fontSize: "0.78rem",
-                          background: recordVerify.valid ? "#ecfdf5" : "#fef2f2",
-                          color: recordVerify.valid ? "#065f46" : "#991b1b",
+                          background:
+                            !recordVerify.valid || recordVerify.signatureStatus === "invalid"
+                              ? "#fef2f2"
+                              : recordVerify.signatureStatus === "origin_key_missing"
+                                ? "#fffbeb"
+                                : "#ecfdf5",
+                          color:
+                            !recordVerify.valid || recordVerify.signatureStatus === "invalid"
+                              ? "#991b1b"
+                              : recordVerify.signatureStatus === "origin_key_missing"
+                                ? "#92400e"
+                                : "#065f46",
                         }}
                       >
                         {recordVerify.valid
-                          ? recordVerify.signatureValid === true
-                            ? "Registro integro — hash e assinatura Ed25519 conferem."
-                            : recordVerify.signatureValid === false
-                              ? "Hash confere, mas a assinatura Ed25519 e invalida."
-                              : "Registro integro — hash confere."
+                          ? recordVerify.signatureLabel
+                            ? `Hash confere. Assinatura Ed25519 ${recordVerify.signatureLabel}.`
+                            : recordVerify.signatureValid === true
+                              ? "Registro integro — hash e assinatura Ed25519 conferem."
+                              : recordVerify.signatureValid === false
+                                ? "Hash confere, mas a assinatura Ed25519 e invalida."
+                                : "Registro integro — hash confere."
                           : "Registro invalido — hash armazenado nao confere com o conteudo."}
                       </div>
                     )}

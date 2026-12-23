@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useState } from "react";
 import {
   verifyCaseForensic,
-  forensicFailureSummary,
+  forensicStatusView,
+  TONE_COLORS,
   type ForensicIntegrityReport,
 } from "@/services/audit";
 
@@ -71,9 +72,13 @@ function ForensicIntegrityBanner({
 
   if (!enabled || (!loading && !report)) return null;
 
+  const view = report ? forensicStatusView(report) : null;
+  const colors = loading || !view ? TONE_COLORS.warning : TONE_COLORS[view.tone];
+
   return (
     <div
       data-testid="forensic-integrity-banner"
+      data-status={loading ? "loading" : view?.status}
       style={{
         marginBottom: "1rem",
         padding: "0.75rem 1rem",
@@ -84,41 +89,34 @@ function ForensicIntegrityBanner({
         justifyContent: "space-between",
         gap: "1rem",
         flexWrap: "wrap",
-        background: loading ? "#fffbeb" : report?.valid ? "#ecfdf5" : "#fef2f2",
-        color: loading ? "#92400e" : report?.valid ? "#065f46" : "#991b1b",
-        border: `1px solid ${
-          loading ? "#fde68a" : report?.valid ? "#a7f3d0" : "#fecaca"
-        }`,
+        background: colors.bg,
+        color: colors.fg,
+        border: `1px solid ${colors.border}`,
       }}
     >
       <span>
-        {loading ? (
+        {loading || !view ? (
           "Verificando integridade forense do caso…"
-        ) : report?.valid ? (
+        ) : (
           <>
-            <strong>Integridade verificada</strong>
-            {" — "}
-            cadeia, assinaturas e arquivos conferidos
-            {report.generated_at && (
+            <strong>{view.title}</strong>
+            {view.status === "compromised" ? ": " : " — "}
+            {view.detail}
+            {view.status === "verified" && report?.generated_at && (
               <> ({new Date(report.generated_at).toLocaleString("pt-BR")})</>
             )}
           </>
-        ) : (
-          <>
-            <strong>Integridade comprometida:</strong>{" "}
-            {report ? forensicFailureSummary(report) : "falha na verificacao"}
-          </>
         )}
       </span>
-      {!loading && report && !report.valid && (
+      {!loading && view && view.status !== "verified" && (
         <button
           type="button"
           onClick={onOpenCustody}
           style={{
             padding: "0.35rem 0.75rem",
             background: "#fff",
-            color: "#991b1b",
-            border: "1px solid #fecaca",
+            color: colors.fg,
+            border: `1px solid ${colors.border}`,
             borderRadius: "6px",
             cursor: "pointer",
             fontSize: "0.8rem",
