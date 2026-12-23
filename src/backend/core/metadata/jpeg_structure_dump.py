@@ -127,6 +127,7 @@ def _scan_markers_from_bytes(
     *,
     base_offset: int = 0,
     include_entropy: bool = True,
+    collapse_rst: bool = True,
 ) -> list[dict[str, Any]]:
     """Varre marcadores em um buffer (arquivo ou thumbnail embutido)."""
     if len(data) < 2 or data[0:2] != b"\xff\xd8":
@@ -242,7 +243,9 @@ def _scan_markers_from_bytes(
                 )
             i = next_pos
 
-    return _collapse_rst_markers(markers)
+    if collapse_rst:
+        return _collapse_rst_markers(markers)
+    return markers
 
 
 def extract_thumbnail_from_app_payload(
@@ -288,9 +291,10 @@ def dump_jpeg_structure(path: str) -> dict[str, Any]:
         if len(data) < 2 or data[0:2] != b"\xff\xd8":
             return {"available": False, "reason": "Arquivo não inicia com SOI (FFD8)", "markers": []}
 
-        markers = _scan_markers_from_bytes(data, include_entropy=True)
+        raw_markers = _scan_markers_from_bytes(data, include_entropy=True, collapse_rst=False)
+        extra = _jpeg_coverage(data, raw_markers)
+        markers = _collapse_rst_markers(raw_markers)
         comparison_markers = [m for m in markers if m["name"] != "ENTROPY"]
-        extra = _jpeg_coverage(data, markers)
 
         return {
             "available": True,

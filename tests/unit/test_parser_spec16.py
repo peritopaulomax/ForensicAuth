@@ -668,6 +668,38 @@ def test_isom_tree_json_remains_list_and_metadata_drops_file_path(tmp_path: Path
     assert out["isom_structure_report_json_path"].endswith("isom_structure_report.json")
 
 
+def test_jpeg_restart_markers_do_not_count_entropy_as_gap(tmp_path: Path):
+    from PIL import Image
+
+    path = tmp_path / "rst.jpg"
+    Image.new("RGB", (80, 80), (10, 20, 30)).save(
+        path, format="JPEG", quality=85, restart_marker_blocks=1
+    )
+    scanned = scan_jpeg_marker_sequence(str(path))
+    assert any(str(marker.get("name", "")).startswith("RST") for marker in scanned["markers"])
+    assert scanned["coverage"]["unrecognized_bytes"] == 0
+    assert scanned["findings_v2"] == []
+    assert sum(region["length"] for region in scanned["regions"]) == path.stat().st_size
+
+    from core.metadata.jpeg_structure_dump import dump_jpeg_structure
+
+    dumped = dump_jpeg_structure(str(path))
+    assert dumped["coverage"]["unrecognized_bytes"] == 0
+    assert dumped["findings_v2"] == []
+
+
+def test_jpeg_02_bytes_between_markers_are_reported(tmp_path: Path):
+    original = (CONTAINERS / "a.jpg").read_bytes()
+    # Insere bytes que não são preenchimento 0xFF entre SOI e o marcador seguinte.
+    mutated = original[:2] + b"\x00\x01" + original[2:]
+    path = tmp_path / "gap.jpg"
+    path.write_bytes(mutated)
+    scanned = scan_jpeg_marker_sequence(str(path))
+    assert any(item.get("code") == "JPEG_GAP" for item in scanned["findings_v2"])
+    assert scanned["coverage"]["unrecognized_bytes"] >= 2
+    assert sum(region["length"] for region in scanned["regions"]) == path.stat().st_size
+
+
 def test_jpeg_markers_source_does_not_use_read_bytes():
     src = Path("src/backend/core/metadata/jpeg_markers.py").read_text(encoding="utf-8")
     dump = Path("src/backend/core/metadata/jpeg_structure_dump.py").read_text(encoding="utf-8")

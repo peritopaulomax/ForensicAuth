@@ -169,6 +169,30 @@ def mapped_file(path: str) -> Iterator[mmap.mmap | bytes]:
         handle.close()
 
 
+def _regions_with_gaps(
+    size: int,
+    recognized_end: int,
+    trailing: int,
+    gaps: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Parte o intervalo reconhecido nos vãos, sem alterar a lista de marcadores."""
+    cuts = sorted((int(g["start"]), int(g["length"])) for g in gaps if int(g["length"]) > 0)
+    regions: list[dict[str, Any]] = []
+    cursor = 0
+    for start, length in cuts:
+        if start > cursor:
+            regions.append({"start": cursor, "length": start - cursor, "kind": "jpeg", "status": "recognized"})
+        regions.append({"start": start, "length": length, "kind": "gap", "status": "unrecognized"})
+        cursor = start + length
+    if cursor < recognized_end:
+        regions.append({"start": cursor, "length": recognized_end - cursor, "kind": "jpeg", "status": "recognized"})
+    if trailing:
+        regions.append({"start": recognized_end, "length": trailing, "kind": "trailing", "status": "unrecognized"})
+    if not regions and size:
+        regions.append({"start": 0, "length": size, "kind": "jpeg", "status": "recognized"})
+    return regions
+
+
 def _jpeg_coverage(data: Any, markers: list[dict[str, Any]]) -> dict[str, Any]:
     size = len(data)
     regions: list[dict[str, Any]] = []
@@ -202,11 +226,15 @@ def _jpeg_coverage(data: Any, markers: list[dict[str, Any]]) -> dict[str, Any]:
     cursor = 0
     gaps: list[dict[str, Any]] = []
     ordered = sorted(markers, key=lambda item: int(item.get("offset", 0)))
+    previous_name = ""
     for marker in ordered:
         offset = int(marker.get("offset", 0))
         if offset > cursor:
             gap = data[cursor:offset]
-            if any(byte != 0xFF for byte in gap):
+            # Depois de SOS ou RST, o intervalo até o próximo marcador é entropia.
+            # O agrupamento RST(N) não lista esses intervalos como marcadores.
+            in_entropy = previous_name in {"SOS", "ENTROPY"} or previous_name.startswith("RST")
+            if not in_entropy and any(byte != 0xFF for byte in gap):
                 gaps.append({"start": cursor, "length": offset - cursor})
         length = marker.get("segment_length")
         if marker.get("name") == "EOI":
@@ -220,6 +248,7 @@ def _jpeg_coverage(data: Any, markers: list[dict[str, Any]]) -> dict[str, Any]:
             cursor = max(cursor, offset + length)
         else:
             cursor = max(cursor, offset + 2)
+        previous_name = str(marker.get("name") or "")
     if gaps:
         findings.append(
             {
@@ -232,7 +261,8 @@ def _jpeg_coverage(data: Any, markers: list[dict[str, Any]]) -> dict[str, Any]:
                 "validated": True,
             }
         )
-    scanned = sum(r["length"] for r in regions) if regions else 0
+    if gaps:
+        regions = _regions_with_gaps(size, recognized_end, trailing, gaps)
     unrecognized = trailing + sum(g["length"] for g in gaps)
     return {
         "trailing_bytes_after_eoi": trailing,
@@ -375,8 +405,10 @@ def _scan_jpeg_mapped(data: Any) -> dict[str, Any]:
             i = next_pos
             in_scan = False
 
-    markers = _collapse_rst_markers(markers)
+    # A cobertura usa a lista antes do agrupamento: RST(N) esconde os intervalos
+    # de entropia entre marcadores de reinício e geraria JPEG_GAP falso.
     extra = _jpeg_coverage(data, markers)
+    markers = _collapse_rst_markers(markers)
 
     return {
         "available": True,
