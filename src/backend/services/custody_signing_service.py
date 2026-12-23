@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 from pathlib import Path
 from typing import Optional
@@ -15,8 +16,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 from app.config import Settings, get_settings
 
-_DEV_PRIVATE_KEY: Ed25519PrivateKey | None = None
-_DEV_PUBLIC_KEY: Ed25519PublicKey | None = None
+_DEV_KEYS: dict[Path, tuple[Ed25519PrivateKey, Ed25519PublicKey]] = {}
+
+
+class CustodyKeyMissingError(RuntimeError):
+    """A base ja tem elos assinados e a chave local nao esta onde o processo procura."""
 
 
 def dev_signing_key_path(settings: Settings) -> Path:
@@ -25,22 +29,82 @@ def dev_signing_key_path(settings: Settings) -> Path:
     Em producao use CUSTODY_SIGNING_PRIVATE_KEY no .env. Se a chave mudar,
     assinaturas antigas deixam de conferir (comportamento correto); nao re-assine
     automaticamente — investigue rotacao de chave ou adulteracao.
+
+    CUSTODY_SIGNING_KEY_FILE fixa o caminho; sem ele, o arquivo fica ao lado de
+    UPLOAD_DIR, e um processo com outro UPLOAD_DIR procuraria em outro lugar.
     """
+    explicit = (settings.CUSTODY_SIGNING_KEY_FILE or "").strip()
+    if explicit:
+        return Path(explicit).expanduser().resolve()
     return Path(settings.UPLOAD_DIR).resolve().parent / ".data" / "custody_ed25519_dev.key"
 
 
-def _load_or_create_dev_key(settings: Settings) -> tuple[Ed25519PrivateKey, Ed25519PublicKey]:
-    global _DEV_PRIVATE_KEY, _DEV_PUBLIC_KEY
-    if _DEV_PRIVATE_KEY is not None and _DEV_PUBLIC_KEY is not None:
-        return _DEV_PRIVATE_KEY, _DEV_PUBLIC_KEY
+def public_key_fingerprint(public_key: Ed25519PublicKey) -> str:
+    """SHA-256 dos 32 bytes da chave publica, em hexadecimal."""
+    raw = public_key.public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    )
+    return hashlib.sha256(raw).hexdigest()
 
+
+def fingerprint_from_pem(pem: str) -> str:
+    return public_key_fingerprint(_decode_public_key(pem))
+
+
+def format_fingerprint(fingerprint: str) -> str:
+    """SHA256:ab12:cd34:... (grupos de 4 para leitura em voz alta)."""
+    fp = (fingerprint or "").lower()
+    return "SHA256:" + ":".join(fp[i : i + 4] for i in range(0, len(fp), 4))
+
+
+def verify_with_public_key(public_key: Ed25519PublicKey, digest_hex: str, signature_b64: str | None) -> bool:
+    if not signature_b64:
+        return False
+    try:
+        public_key.verify(base64.b64decode(signature_b64), digest_hex.encode("utf-8"))
+        return True
+    except Exception:
+        return False
+
+
+def _signed_records_in_database() -> int:
+    """Elos assinados ja gravados no banco configurado (0 se a tabela nao existir)."""
+    from sqlalchemy import inspect, text
+
+    from app.database import engine
+
+    try:
+        if "custody_records" not in inspect(engine).get_table_names():
+            return 0
+        with engine.connect() as conn:
+            return int(
+                conn.execute(
+                    text("SELECT COUNT(*) FROM custody_records WHERE system_signature IS NOT NULL")
+                ).scalar()
+                or 0
+            )
+    except Exception:
+        return 0
+
+
+def _load_or_create_dev_key(settings: Settings) -> tuple[Ed25519PrivateKey, Ed25519PublicKey]:
     path = dev_signing_key_path(settings)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    cached = _DEV_KEYS.get(path)
+    if cached is not None:
+        return cached
 
     if path.is_file():
         raw = path.read_text(encoding="ascii").strip()
         private = _decode_private_key(raw)
     else:
+        signed = _signed_records_in_database()
+        if signed:
+            raise CustodyKeyMissingError(
+                f"Chave de custodia ausente em {path}, mas o banco ja tem {signed} elo(s) assinado(s). "
+                "Uma chave nova invalidaria a conferencia desses elos. Aponte CUSTODY_SIGNING_KEY_FILE "
+                "ou UPLOAD_DIR para a instalacao que assinou a cadeia."
+            )
+        path.parent.mkdir(parents=True, exist_ok=True)
         private = Ed25519PrivateKey.generate()
         raw_bytes = private.private_bytes(
             encoding=serialization.Encoding.Raw,
@@ -53,9 +117,8 @@ def _load_or_create_dev_key(settings: Settings) -> tuple[Ed25519PrivateKey, Ed25
         except OSError:
             pass
 
-    _DEV_PRIVATE_KEY = private
-    _DEV_PUBLIC_KEY = private.public_key()
-    return _DEV_PRIVATE_KEY, _DEV_PUBLIC_KEY
+    _DEV_KEYS[path] = (private, private.public_key())
+    return _DEV_KEYS[path]
 
 
 def _decode_private_key(raw: str) -> Ed25519PrivateKey:
@@ -103,7 +166,20 @@ class CustodySigningService:
     def _public_key(self) -> Ed25519PublicKey:
         if self.settings.CUSTODY_SIGNING_PUBLIC_KEY:
             return _decode_public_key(self.settings.CUSTODY_SIGNING_PUBLIC_KEY)
+        if self.settings.CUSTODY_SIGNING_PRIVATE_KEY:
+            return _decode_private_key(self.settings.CUSTODY_SIGNING_PRIVATE_KEY).public_key()
         return _load_or_create_dev_key(self.settings)[1]
+
+    def public_key(self) -> Ed25519PublicKey:
+        return self._public_key()
+
+    @property
+    def fingerprint(self) -> str:
+        return public_key_fingerprint(self._public_key())
+
+    def verify_local(self, digest_hex: str, signature_b64: str | None) -> bool:
+        """Confere com a chave desta instalacao, sem olhar o rotulo signing_key_id."""
+        return verify_with_public_key(self._public_key(), digest_hex, signature_b64)
 
     def sign_digest_hex(self, digest_hex: str) -> dict[str, str]:
         """Sign a 64-char SHA-256 hex string."""

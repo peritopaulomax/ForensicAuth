@@ -384,8 +384,7 @@ class TestCustodySigning:
 
 class TestDevSigningKeyPersist:
     def test_dev_key_persisted_and_reloaded(self, monkeypatch, tmp_path):
-        signing_module._DEV_PRIVATE_KEY = None
-        signing_module._DEV_PUBLIC_KEY = None
+        signing_module._DEV_KEYS.clear()
         uploads = tmp_path / "uploads"
         uploads.mkdir()
         monkeypatch.setenv("UPLOAD_DIR", str(uploads))
@@ -419,8 +418,7 @@ class TestDevSigningKeyPersist:
     def test_invalid_signature_fails_forensic_without_auto_fix(
         self, db_session, sample_case, test_user, monkeypatch, tmp_path
     ):
-        signing_module._DEV_PRIVATE_KEY = None
-        signing_module._DEV_PUBLIC_KEY = None
+        signing_module._DEV_KEYS.clear()
         uploads = tmp_path / "uploads"
         uploads.mkdir()
         monkeypatch.setenv("UPLOAD_DIR", str(uploads))

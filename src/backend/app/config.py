@@ -101,6 +101,8 @@ class Settings(BaseSettings):
     CUSTODY_SIGNING_KEY_ID: str = Field(default="forensicauth-ed25519-v1")
     CUSTODY_SIGNING_PRIVATE_KEY: str = Field(default="")
     CUSTODY_SIGNING_PUBLIC_KEY: str = Field(default="")
+    # Arquivo da chave de desenvolvimento; vazio = <UPLOAD_DIR>/../.data/custody_ed25519_dev.key
+    CUSTODY_SIGNING_KEY_FILE: str = Field(default="")
 
     # Process role: api | worker-cpu | worker-gpu
     FORENSICAUTH_PROCESS_ROLE: str = Field(default="api")
@@ -153,7 +155,7 @@ class Settings(BaseSettings):
         def _resolve_sqlite_url(url: str) -> str:
             """Make sqlite file paths absolute against the repo root."""
             prefixes = ("sqlite:///", "sqlite:////")
-            if not url.startswith("sqlite:"):
+            if not url.startswith("sqlite:") or url.split("?", 1)[0].endswith(":memory:"):
                 return url
             # sqlite:////abs or sqlite:///./rel or sqlite:////rel
             if url.startswith("sqlite:////"):
