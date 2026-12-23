@@ -541,6 +541,11 @@ export async function updateTemplate(id: string, name: string, source: string) {
   return (await call(() => api.put<HexTemplate>(`${tpl}/${id}`, { name, source }))).data;
 }
 
+/** Rascunho é apagado; aprovado sai de uso. */
+export async function deleteTemplate(id: string) {
+  await call(() => api.delete(`${tpl}/${id}`));
+}
+
 export async function newTemplateVersion(id: string, name: string, source: string) {
   return (await call(() => api.post<HexTemplate>(`${tpl}/${id}/versions`, { name, source }))).data;
 }

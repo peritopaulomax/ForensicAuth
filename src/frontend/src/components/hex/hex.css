@@ -96,6 +96,9 @@
   border-color: transparent;
   font-weight: 600;
 }
+.hexwb .b.pri:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ac) 85%, #000);
+}
 .hexwb .b.on {
   background: var(--selbg);
   color: var(--selink);
@@ -981,13 +984,68 @@
   padding: 0 8px;
   flex: none;
 }
-.hexwb .tpl td {
-  vertical-align: middle;
+.hexwb .tpl .hd {
+  position: sticky;
+  top: -10px;
+  z-index: 2;
+  padding: 10px 0 4px;
+  margin-top: -10px;
+  background: var(--pn);
 }
-.hexwb .tpl td input,
-.hexwb .tpl td select {
-  height: 28px;
-  width: 100%;
+.hexwb .ksy {
+  display: flex;
+  border: 1px solid var(--ln);
+  border-radius: 7px;
+  background: var(--pn);
+  font: 13px/20px var(--mono);
+}
+.hexwb .ksy:focus-within {
+  border-color: var(--ac);
+}
+.hexwb .ksy .ln {
+  flex: none;
+  min-width: 46px;
+  padding: 8px 0;
+  border-radius: 7px 0 0 7px;
+  text-align: right;
+  background: var(--pn2);
+  color: var(--mut);
+  user-select: none;
+}
+.hexwb .ksy .ln div {
+  padding: 0 9px;
+}
+.hexwb .ksy .ln .er {
+  background: light-dark(#b3261e, #d9534a);
+  color: #fff;
+  font-weight: 600;
+}
+.hexwb .ksy textarea {
+  flex: 1;
+  margin: 0;
+  padding: 8px 10px;
+  overflow-y: hidden;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  font: inherit;
+  white-space: pre;
+  tab-size: 2;
+}
+.hexwb .gd {
+  margin-top: 10px;
+}
+.hexwb .gd summary {
+  cursor: pointer;
+}
+.hexwb .gd pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 7px;
+  background: var(--pn2);
+  font: 13px/20px var(--mono);
 }
 .hexwb .stp {
   display: flex;

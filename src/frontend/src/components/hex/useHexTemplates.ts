@@ -3,6 +3,7 @@ import {
   applyTemplate,
   approveTemplate,
   createTemplate,
+  deleteTemplate,
   listTemplateModels,
   listTemplates,
   newTemplateVersion,
@@ -16,10 +17,8 @@ import {
   type PathItem,
   type TemplateModelFile,
 } from "./hexApi";
-import type { ByteCache } from "./hexData";
-import { hx } from "./hexFormat";
 import { buildSegments, segmentAt } from "./segments";
-import { FIELD_CATEGORIES, decodeKsy, fromKsy, ksyName, recordSize, suggestType, toKsy, type TplField, type TplTable } from "./templateModel";
+import { FIELD_CATEGORIES, decodeKsy, ksyName, newTemplate } from "./templateModel";
 import type { TreeModel } from "./treeModel";
 
 export const STATUS_TEXT: Record<HexTemplate["status"], string> = {
@@ -29,12 +28,16 @@ export const STATUS_TEXT: Record<HexTemplate["status"], string> = {
   returned: "Devolvido",
 };
 
+export interface Draft {
+  name: string;
+  source: string;
+}
+
 interface Options {
   evidenceId: string;
   userId: string | null;
   isAdmin: boolean;
   tree: TreeModel | null;
-  bytes: ByteCache | null;
   say: (text: string) => void;
   /** Chamado quando outro template passa a valer: leva bytes, árvore e inspetor ao primeiro campo dele. */
   onReveal?: (node: HexNode) => void;
@@ -74,7 +77,7 @@ export function firstField(nodes: HexNode[]): HexNode | null {
   return best ?? nodes.find((n) => n.parent_id == null && n.ranges.length) ?? null;
 }
 
-export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say, onReveal }: Options) {
+export function useHexTemplates({ evidenceId, userId, isAdmin, tree, say, onReveal }: Options) {
   const [templates, setTemplates] = useState<HexTemplate[]>([]);
   const [listError, setListError] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -84,10 +87,13 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
   const [applyError, setApplyError] = useState("");
   const [banner, setBanner] = useState<string | null>(null);
   const [stopReason, setStopReason] = useState("");
+  const [saveError, setSaveError] = useState<{ id: string; message: string } | null>(null);
+  /** Texto ainda não salvo, por template: trocar de aba ou de template não o perde. */
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [importError, setImportError] = useState("");
   const [models, setModels] = useState<TemplateModelFile[]>([]);
   const [busy, setBusy] = useState(false);
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const saving = useRef(false);
 
   const byId = useMemo(() => new Map(templates.map((t) => [t.id, t])), [templates]);
   const active = activeId ? byId.get(activeId) ?? null : null;
@@ -203,50 +209,44 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
     [leafAt, pathOf],
   );
 
-  /** Grava em fila. Aprovado não muda: cria versão nova em rascunho. */
-  const save = useCallback(
-    (row: HexTemplate, name: string, source: string): Promise<HexTemplate | null> => {
-      const job = queue.current.then(async () => {
-        setBusy(true);
-        try {
-          let saved: HexTemplate;
-          if (row.status === "approved" || !mine(row)) {
-            saved = await newTemplateVersion(row.id, name.replace(/ v\d+$/, "") + ` v${row.version + 1}`, source);
-            say("Aprovado não muda. Criei uma versão nova, em rascunho");
-          } else saved = await updateTemplate(row.id, name, source);
-          const list = await refresh();
-          setEditingId(saved.id);
-          if (activeId === row.id || activeId === saved.id) await apply(saved.id, list ?? undefined);
-          return saved;
-        } catch (err) {
-          say(toHexError(err).message);
-          return null;
-        } finally {
-          setBusy(false);
-        }
-      });
-      queue.current = job.catch(() => undefined);
-      return job;
-    },
-    [activeId, apply, refresh, say, userId],
-  );
+  const setDraft = useCallback((id: string, draft: Draft | null) => {
+    setDrafts((all) => {
+      const { [id]: _old, ...rest } = all;
+      return draft ? { ...rest, [id]: draft } : rest;
+    });
+    setSaveError((e) => (e?.id === id ? null : e));
+  }, []);
 
-  const create = useCallback(
-    async (start: number) => {
-      const count = templates.filter(mine).length + 1;
-      const name = `Meu template ${count}`;
+  /** Salva e aplica ao arquivo aberto. Aprovado não muda: cria versão nova em rascunho. */
+  const save = useCallback(
+    async (row: HexTemplate, draft: Draft) => {
+      if (saving.current) return;
+      saving.current = true;
+      setBusy(true);
+      setSaveError(null);
+      const name = draft.name.trim() || row.name;
       try {
-        const row = await createTemplate(name, toKsy(name, { start, rep: 1, le: true, fields: [] }));
+        let saved: HexTemplate;
+        if (row.status === "approved") {
+          saved = await newTemplateVersion(row.id, name.replace(/ v\d+$/, "") + ` v${row.version + 1}`, draft.source);
+          say("Aprovado não muda. Criei uma versão nova, em rascunho");
+        } else saved = await updateTemplate(row.id, name, draft.source);
+        // O que foi digitado enquanto salvava continua como rascunho não salvo.
+        setDrafts((all) => {
+          const { [row.id]: now, ...rest } = all;
+          return now && now !== draft ? { ...rest, [saved.id]: now } : rest;
+        });
         const list = await refresh();
-        setEditingId(row.id);
-        await apply(row.id, list ?? undefined);
-        return row;
+        setEditingId(saved.id);
+        await apply(saved.id, list ?? undefined);
       } catch (err) {
-        say(toHexError(err).message);
-        return null;
+        setSaveError({ id: row.id, message: toHexError(err).message });
+      } finally {
+        saving.current = false;
+        setBusy(false);
       }
     },
-    [templates, refresh, apply, say, userId],
+    [apply, refresh, say],
   );
 
   /** Cria a partir de um .ksy pronto e já usa no arquivo aberto. O erro fica na aba, com a linha. */
@@ -278,40 +278,29 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
     [createFrom],
   );
 
-  /** Fluxo principal: seleção vira campo; lacuna até ela vira intervalo_N. */
-  const fieldFromSelection = useCallback(
-    async (sel: [number, number]) => {
-      let row = editing && (mine(editing) || editing.status === "approved") ? editing : null;
-      const table = row ? fromKsy(row.source) : null;
-      if (!row || !table || (activeId !== row.id && table.fields.length)) {
-        row = await create(sel[0]);
-        if (!row) return;
-      }
-      const current = fromKsy(row.source) ?? { start: sel[0], rep: 1, le: true, fields: [] };
-      const [a, b] = sel;
-      const n = b - a + 1;
-      if (!current.fields.length) current.start = a;
-      const end = current.start + recordSize(current);
-      if (a < end) {
-        await apply(row.id);
-        say(`Este trecho já pertence ao template ou vem antes dele. Selecione adiante de ${hx(end, 5)}`);
-        return;
-      }
-      if (a > end) current.fields.push({ id: `intervalo_${current.fields.length + 1}`, ty: "bytes", n: a - end });
-      let ty: TplField["ty"] = "bytes";
-      if (bytes && n <= 64) {
-        await bytes.ensure(a, a + n).catch(() => undefined);
-        const sample = bytes.slice(a, n);
-        if (sample && sample.length === n) ty = suggestType(sample);
-      }
-      current.fields.push({ id: `campo_${current.fields.length + 1}`, ty, n });
-      const saved = await save(row, row.name, toKsy(row.name, current));
-      if (saved) {
-        if (activeId !== saved.id) await apply(saved.id);
-        say("Campo criado. Dê um nome a ele");
+  const create = useCallback(
+    (start: number) => {
+      const used = templates.filter(mine).map((t) => Number(t.name.match(/^Meu template (\d+)/)?.[1] ?? 0));
+      return createFrom(`Meu template ${Math.max(0, ...used) + 1}`, newTemplate(start));
+    },
+    [templates, createFrom, userId],
+  );
+
+  /** Exclui o próprio template ou, para o administrador, retira de uso um aprovado. */
+  const remove = useCallback(
+    async (row: HexTemplate) => {
+      try {
+        await deleteTemplate(row.id);
+        if (activeRef.current === row.id) await apply(null);
+        setDraft(row.id, null);
+        setEditingId(null);
+        await refresh();
+        say(row.status === "approved" ? "Template retirado de uso" : "Template excluído");
+      } catch (err) {
+        say(toHexError(err).message);
       }
     },
-    [editing, activeId, create, apply, save, bytes, say, userId],
+    [apply, refresh, say, setDraft],
   );
 
   const transition = useCallback(
@@ -331,8 +320,6 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
     [editing, activeId, refresh, apply, say],
   );
 
-  const table: TplTable | null = editing ? fromKsy(editing.source) : null;
-
   return {
     templates,
     listError,
@@ -341,12 +328,15 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
     editing,
     editingId,
     setEditingId,
-    table,
     applied,
     banner,
     applyError,
     stopReason,
     importError,
+    saveError,
+    drafts,
+    setDraft,
+    remove,
     models,
     createFrom,
     importFile,
@@ -356,7 +346,6 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
     apply,
     save,
     create,
-    fieldFromSelection,
     transition,
     leafAt,
     fieldAt,

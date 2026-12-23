@@ -13,6 +13,10 @@ from models.hex_panel import HexTemplate
 from models.user import User
 
 
+# Aprovado que saiu de uso: some das listas, mas o registro de quem aprovou e do texto continua.
+RETIRED = "retired"
+
+
 def _sha(source: str) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
@@ -34,7 +38,7 @@ def create_template(db: Session, user: User, name: str, source: str, license_nam
 
 
 def visible_templates(db: Session, user: User) -> list[HexTemplate]:
-    rows = db.query(HexTemplate).order_by(HexTemplate.created_at.desc()).all()
+    rows = db.query(HexTemplate).filter(HexTemplate.status != RETIRED).order_by(HexTemplate.created_at.desc()).all()
     out = []
     for row in rows:
         if row.status == "approved" or row.author_id == user.id or user.role == "admin":
@@ -120,7 +124,25 @@ def new_version(db: Session, row: HexTemplate, user: User, source: str, name: st
 
 
 def template_or_404(db: Session, template_id: uuid.UUID) -> HexTemplate | None:
-    return db.query(HexTemplate).filter(HexTemplate.id == template_id).first()
+    return db.query(HexTemplate).filter(HexTemplate.id == template_id, HexTemplate.status != RETIRED).first()
+
+
+def remove_template(db: Session, row: HexTemplate, user: User) -> str:
+    """Nunca aprovado: apaga. Aprovado: sai de uso, com o registro guardado.
+
+    Derivado já salvo não depende disto: a receita dele tem o texto do template.
+    """
+    if row.status == "approved":
+        if user.role != "admin":
+            raise PermissionError("template aprovado é usado por outros peritos: só o administrador retira de uso")
+        row.status = RETIRED
+        db.commit()
+        return RETIRED
+    if row.author_id != user.id:
+        raise PermissionError("só o autor exclui um template não aprovado")
+    db.delete(row)
+    db.commit()
+    return "deleted"
 
 
 def safe_validate(source: str) -> dict:

@@ -262,3 +262,25 @@ def test_isolated_run_returns_large_results_and_the_stop_reason(tmp_path):
     out = apply_template_isolated(path, HEAD + "seq:\n  - id: b\n    type: u1\n    repeat: eos\n", timeout=30)
     assert len(out["nodes"]) > 50_000
     assert out["partial"] and NODE_LIMIT in out["stop_reason"]
+
+
+SCREEN = Path(__file__).resolve().parents[2] / "src" / "frontend" / "src" / "components" / "hex" / "ksy"
+
+
+@pytest.mark.parametrize("size", [3, 12, 500])
+def test_new_template_from_the_screen_works_on_any_file(tmp_path, size):
+    builder = _apply(tmp_path, bytes(size), (SCREEN / "novo.ksy").read_text(encoding="utf-8"))
+    assert builder.partial == (size < 12)
+
+
+def test_guide_shown_on_the_screen_is_a_real_template(tmp_path):
+    name = "ação".encode()
+    blocks = b"\x01" + struct.pack("<H", 3) + b"abc" + b"\x02" + struct.pack("<HHHI", 4, 640, 480, 7) + b"\x00" + struct.pack("<H", 0)
+    start = 4 + 1 + len(name) + 4
+    data = b"DEMO" + bytes([len(name)]) + name + struct.pack("<I", start + len(blocks)) + blocks + struct.pack("<H", 99)
+    builder = _apply(tmp_path, data, (SCREEN / "guia.ksy").read_text(encoding="utf-8"))
+    assert not builder.partial, builder.stop_reason
+    nodes = _by_label(builder)
+    assert nodes["nome"][0]["value"] == "ação" and nodes["texto"][0]["value"] == "abc"
+    assert (nodes["largura"][0]["value"], nodes["altura"][0]["value"], nodes["conferencia"][0]["value"]) == (640, 480, 7)
+    assert nodes["total_no_indice"][0]["value"] == 99 and len(nodes["tipo"]) == 3

@@ -1,59 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import type { HexTemplate } from "../hexApi";
-import type { ByteCache } from "../hexData";
-import { hx } from "../hexFormat";
-import {
-  FIELD_COLORS,
-  MAX_REPEAT,
-  TYPE_NAME,
-  TYPE_SIZE,
-  downloadKsy,
-  fieldSize,
-  readValue,
-  recordSize,
-  toKsy,
-  type FieldType,
-  type TplTable,
-} from "../templateModel";
-import { STATUS_TEXT, type TemplatesState } from "../useHexTemplates";
+import KsyEditor from "../KsyEditor";
+import guide from "../ksy/guia.ksy?raw";
+import { downloadKsy, errorLine } from "../templateModel";
+import { STATUS_TEXT, type Draft, type TemplatesState } from "../useHexTemplates";
 
 const STEPS = ["Rascunho: só você usa", "Enviado ao administrador", "Aprovado: todos usam"];
 const STEP_OF: Record<HexTemplate["status"], number> = { draft: 0, returned: 0, submitted: 1, approved: 2 };
 
-interface Props {
-  t: TemplatesState;
-  bytes: ByteCache;
-  version: number;
-  size: number;
-  selStart: number;
-}
-
-export default function TemplateTab({ t, bytes, version, size, selStart }: Props) {
-  const [asText, setAsText] = useState(false);
-  const [text, setText] = useState("");
-  const [name, setName] = useState("");
+export default function TemplateTab({ t, selStart }: { t: TemplatesState; selStart: number }) {
   const [reason, setReason] = useState("");
   const [returning, setReturning] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
-  const row = t.editing ?? (t.templates.find((x) => x.id === t.activeId) || null);
-  const table = row ? t.table && t.editing?.id === row.id ? t.table : null : null;
-  const textOnly = !!row && !table;
+  const row = t.editing;
 
   useEffect(() => {
     if (!t.editingId && t.activeId) t.setEditingId(t.activeId);
   }, [t, t.editingId, t.activeId]);
   useEffect(() => {
-    setName(row?.name ?? "");
-    setText(row?.source ?? "");
     setReturning(false);
+    setRemoving(false);
     setReason("");
-  }, [row?.id, row?.source, row?.name]);
-
-  const recordEnd = table ? table.start + recordSize(table) : 0;
-  useEffect(() => {
-    if (table && table.fields.length) void bytes.ensure(table.start, Math.min(size, recordEnd)).catch(() => undefined);
-  }, [bytes, table, recordEnd, size]);
-  void version;
+  }, [row?.id]);
 
   const mineList = t.templates.filter(t.mine);
   const others = t.templates.filter((x) => !t.mine(x));
@@ -69,6 +38,7 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
               <span>
                 {STATUS_TEXT[x.status]}
                 {t.activeId === x.id ? " · em uso" : ""}
+                {t.drafts[x.id] ? " · não salvo" : ""}
                 {!t.mine(x) && x.author ? ` · ${x.author}` : ""}
               </span>
             </button>
@@ -77,23 +47,32 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
       </>
     ) : null;
 
-  const update = (fn: (draft: TplTable) => void) => {
-    if (!row || !table) return;
-    const draft: TplTable = { ...table, fields: table.fields.map((f) => ({ ...f })) };
-    fn(draft);
-    void t.save(row, name || row.name, toKsy(name || row.name, draft));
+  const saved: Draft = { name: row?.name ?? "", source: row?.source ?? "" };
+  const draft = (row && t.drafts[row.id]) || saved;
+  const dirty = draft.name !== saved.name || draft.source !== saved.source;
+  const change = (part: Partial<Draft>) => {
+    if (!row) return;
+    const next = { ...draft, ...part };
+    t.setDraft(row.id, next.name === saved.name && next.source === saved.source ? null : next);
   };
-
   const inUse = !!row && t.activeId === row.id;
   const editable = !!row && (t.mine(row) || row.status === "approved");
   const canSubmit = !!row && t.mine(row) && (row.status === "draft" || row.status === "returned");
+  const canRemove = !!row && (row.status === "approved" ? t.isAdmin : t.mine(row));
   const canReview = !!row && t.isAdmin && row.status === "submitted";
 
-  let offset = table?.start ?? 0;
+  const save = () => {
+    if (!row || t.busy) return;
+    if (dirty && editable) void t.save(row, draft);
+    else void t.apply(row.id);
+  };
+  const refused = row && t.saveError?.id === row.id ? t.saveError.message : "";
+  // Erro da leitura vale para o texto salvo: se já mudou, a linha pode ser outra.
+  const problem = refused || (inUse && !dirty ? t.applyError || t.stopReason : "");
   return (
     <div className="tpl">
       <div className="tl">
-        <button type="button" className="b pri" style={{ height: 34 }} onClick={() => void t.create(selStart)}>
+        <button type="button" className="b pri" style={{ height: 34 }} title="Abre um exemplo comentado que já funciona, a partir da posição selecionada" onClick={() => void t.create(selStart)}>
           Novo template
         </button>
         <button type="button" className="b" style={{ height: 34 }} onClick={() => picker.current?.click()}>
@@ -141,34 +120,95 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
           </p>
         ) : null}
         {!row ? (
-          <p style={{ margin: "9px 0 0" }}>
-            <b>Comece pelos bytes.</b> Selecione um trecho com o mouse e clique em <b>Criar campo da seleção</b>. Tipo e tamanho
-            são sugeridos.
-          </p>
+          <>
+            <p style={{ margin: "9px 0 0" }}>
+              Um template ensina o painel a ler um formato que ele não conhece. É um texto na linguagem <b>.ksy</b> (Kaitai Struct), com a
+              ordem, o tamanho e o tipo de cada parte do arquivo.
+            </p>
+            <p style={{ margin: "9px 0 0" }}>
+              <b>Novo template</b> abre um exemplo comentado que já funciona. Também dá para importar um .ksy ou partir de um modelo
+              pronto. Para só destacar um trecho, use <b>Marcar trecho</b>.
+            </p>
+          </>
         ) : (
           <>
-            <div className="rw">
-              <input
-                value={name}
-                aria-label="Nome do template"
-                style={{ fontWeight: 600, flex: "1 1 170px" }}
-                onChange={(e) => setName(e.target.value)}
-                onBlur={() => {
-                  const next = name.trim() || "Sem nome";
-                  if (next !== row.name) void t.save(row, next, table ? toKsy(next, table) : row.source);
-                }}
-              />
-              <button type="button" className={`b ${inUse ? "on" : ""}`} onClick={() => void t.apply(inUse ? null : row.id)}>
-                {inUse ? "Em uso" : "Usar neste arquivo"}
-              </button>
-              <button type="button" className="b" disabled={textOnly} onClick={() => setAsText((v) => !v)}>
-                {asText || textOnly ? "Ver como tabela" : "Ver como .ksy"}
-              </button>
-              <button type="button" className="b" onClick={() => downloadKsy(row.name, row.source)}>
-                Baixar .ksy
-              </button>
+            <div className="hd">
+              <div className="rw">
+                <input
+                  value={draft.name}
+                  aria-label="Nome do template"
+                  maxLength={120}
+                  readOnly={!editable}
+                  style={{ fontWeight: 600, flex: "1 1 170px" }}
+                  onChange={(e) => change({ name: e.target.value })}
+                  onKeyDown={(e) => e.key === "Enter" && save()}
+                />
+                {editable ? (
+                  <button type="button" className="b pri" title="Ctrl+Enter" disabled={t.busy || !dirty} onClick={save}>
+                    {t.busy ? "Salvando…" : "Salvar e aplicar"}
+                  </button>
+                ) : null}
+                {dirty ? (
+                  <button type="button" className="b" onClick={() => t.setDraft(row.id, null)}>
+                    Desfazer alterações
+                  </button>
+                ) : (
+                  <button type="button" className={`b ${inUse ? "on" : ""}`} onClick={() => void t.apply(inUse ? null : row.id)}>
+                    {inUse ? "Em uso: parar de usar" : "Usar neste arquivo"}
+                  </button>
+                )}
+                <button type="button" className="b" onClick={() => downloadKsy(draft.name || row.name, draft.source)}>
+                  Baixar .ksy
+                </button>
+                {canRemove ? (
+                  <button type="button" className="b" aria-expanded={removing} onClick={() => setRemoving((v) => !v)}>
+                    {row.status === "approved" ? "Retirar de uso" : "Excluir"}
+                  </button>
+                ) : null}
+              </div>
+              {removing && canRemove ? (
+                <div className="hx-banner err rw" role="alert" style={{ margin: "0 0 8px" }}>
+                  <span style={{ flex: "1 1 300px" }}>
+                    {row.status === "approved"
+                      ? `Retirar “${row.name}” de uso? Ninguém mais poderá aplicá-lo.`
+                      : `Excluir “${row.name}”? Não dá para desfazer.`}{" "}
+                    Os derivados já salvos com ele não mudam.
+                  </span>
+                  <button type="button" className="b" onClick={() => void t.remove(row)}>
+                    {row.status === "approved" ? "Sim, retirar" : "Sim, excluir"}
+                  </button>
+                  <button type="button" className="b" autoFocus onClick={() => setRemoving(false)}>
+                    Cancelar
+                  </button>
+                </div>
+              ) : null}
+              {refused ? (
+                <p className="hx-banner err" role="alert" style={{ margin: "0 0 8px" }}>
+                  Não foi salvo. {refused}
+                </p>
+              ) : problem ? (
+                <p className={`hx-banner ${t.applyError ? "err" : "warn"}`} role="status" style={{ margin: "0 0 8px" }}>
+                  {t.applyError ? "" : "Leitura incompleta: "}
+                  {problem}
+                </p>
+              ) : null}
             </div>
-            <div className="rw">
+            {row.status === "returned" && row.review_note ? (
+              <p className="hx-banner warn" style={{ margin: "0 0 8px" }}>
+                Devolvido pelo administrador: {row.review_note}
+              </p>
+            ) : null}
+            {!editable ? <p className="mut">Template de outro autor, ainda não aprovado: só leitura.</p> : null}
+            {editable && row.status === "approved" ? <p className="mut">Já aprovado: salvar cria uma versão nova, em rascunho.</p> : null}
+            <KsyEditor
+              key={row.id}
+              value={draft.source}
+              onChange={(source) => change({ source })}
+              errorLine={problem ? errorLine(problem) : null}
+              readOnly={!editable}
+              onSave={save}
+            />
+            <div className="rw" style={{ marginTop: 10 }}>
               <div className="stp">
                 {STEPS.map((label, i) => (
                   <span key={label} className={i === STEP_OF[row.status] ? "on" : ""}>
@@ -181,8 +221,8 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
                   type="button"
                   className="b"
                   onClick={() => void t.transition("submit")}
-                  disabled={!!table && !table.fields.length}
-                  title={table && !table.fields.length ? "Crie ao menos um campo" : undefined}
+                  disabled={dirty}
+                  title={dirty ? "Salve antes de enviar" : undefined}
                 >
                   Enviar para aprovação
                 </button>
@@ -220,175 +260,12 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
                 </button>
               </form>
             ) : null}
-            {row.status === "returned" && row.review_note ? (
-              <p className="hx-banner warn" style={{ margin: "0 0 8px" }}>
-                Devolvido pelo administrador: {row.review_note}
-              </p>
-            ) : null}
-            {t.applyError && inUse ? (
-              <p className="hx-banner err" role="alert" style={{ margin: "0 0 8px" }}>
-                {t.applyError}
-              </p>
-            ) : null}
-            {t.stopReason && inUse ? (
-              <p className="hx-banner warn" role="status" style={{ margin: "0 0 8px" }}>
-                Leitura incompleta: {t.stopReason}
-              </p>
-            ) : null}
-            {!editable ? <p className="mut">Template de outro autor, ainda não aprovado: só leitura.</p> : null}
-            <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-            {asText || textOnly ? (
-              <>
-                {textOnly ? <p className="mut">Este template usa recursos fora da tabela. Edite em texto.</p> : null}
-                <textarea
-                  rows={16}
-                  spellCheck={false}
-                  aria-label="Texto do template"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  style={{ width: "100%", font: "13px/1.5 var(--mono)" }}
-                />
-                <button type="button" className="b" style={{ marginTop: 6 }} onClick={() => void t.save(row, name || row.name, text)}>
-                  Aplicar texto
-                </button>
-              </>
-            ) : table ? (
-              <>
-                <div className="rw">
-                  <label>
-                    Começa em{" "}
-                    <input
-                      className="m"
-                      key={`s${table.start}`}
-                      defaultValue={`0x${hx(table.start, 1)}`}
-                      style={{ width: 96 }}
-                      onBlur={(e) => {
-                        const v = Number(e.target.value.trim());
-                        if (!Number.isInteger(v) || v < 0 || v >= size) {
-                          e.target.value = `0x${hx(table.start, 1)}`;
-                          return;
-                        }
-                        if (v !== table.start) update((d) => (d.start = v));
-                      }}
-                    />
-                  </label>
-                  <label>
-                    Repetir{" "}
-                    <input
-                      type="number"
-                      min={1}
-                      max={MAX_REPEAT}
-                      key={`r${table.rep}`}
-                      defaultValue={table.rep}
-                      style={{ width: 72 }}
-                      onBlur={(e) => {
-                        const v = Math.min(MAX_REPEAT, Math.max(1, Math.floor(Number(e.target.value) || 1)));
-                        if (v !== table.rep) update((d) => (d.rep = v));
-                      }}
-                    />{" "}
-                    vezes
-                  </label>
-                  <select
-                    aria-label="Ordem dos bytes"
-                    value={table.le ? "1" : "0"}
-                    onChange={(e) => update((d) => (d.le = e.target.value === "1"))}
-                  >
-                    <option value="1">Little-endian</option>
-                    <option value="0">Big-endian</option>
-                  </select>
-                </div>
-                {table.fields.length ? (
-                  <div style={{ overflowX: "auto" }}>
-                    <table style={{ minWidth: 520 }}>
-                      <thead>
-                        <tr>
-                          <th />
-                          <th>Campo</th>
-                          <th>Tipo</th>
-                          <th>Bytes</th>
-                          <th>Valor lido</th>
-                          <th />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {table.fields.map((f, i) => {
-                          const n = fieldSize(f);
-                          const at = offset;
-                          offset += n;
-                          const data = at + n <= size ? bytes.slice(at, n) : new Uint8Array(0);
-                          return (
-                            <tr key={`${i}-${f.id}`}>
-                              <td>
-                                <span className="sw" style={{ display: "inline-block", background: `var(${FIELD_COLORS[i % FIELD_COLORS.length]})` }} />
-                              </td>
-                              <td>
-                                <input
-                                  data-k="id"
-                                  key={f.id}
-                                  defaultValue={f.id}
-                                  aria-label="Nome do campo"
-                                  onBlur={(e) => {
-                                    const v = e.target.value.trim().replace(/[^\w]/g, "_") || "campo";
-                                    if (v !== f.id) update((d) => (d.fields[i].id = v));
-                                  }}
-                                />
-                              </td>
-                              <td>
-                                <select
-                                  aria-label="Tipo"
-                                  value={f.ty}
-                                  onChange={(e) =>
-                                    update((d) => {
-                                      const ty = e.target.value as FieldType;
-                                      if (!TYPE_SIZE[ty]) d.fields[i].n = fieldSize(d.fields[i]);
-                                      d.fields[i].ty = ty;
-                                    })
-                                  }
-                                >
-                                  {(Object.keys(TYPE_NAME) as FieldType[]).map((k) => (
-                                    <option key={k} value={k}>
-                                      {TYPE_NAME[k]}
-                                    </option>
-                                  ))}
-                                </select>
-                              </td>
-                              <td style={{ width: 76 }}>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  key={`${f.id}-${n}`}
-                                  defaultValue={n}
-                                  disabled={!!TYPE_SIZE[f.ty]}
-                                  aria-label="Bytes"
-                                  onBlur={(e) => {
-                                    const v = Math.max(1, Math.floor(Number(e.target.value) || 1));
-                                    if (v !== n) update((d) => (d.fields[i].n = v));
-                                  }}
-                                />
-                              </td>
-                              <td className="m">{readValue(f.ty, data, table.le).slice(0, 40)}</td>
-                              <td>
-                                <button type="button" className="b" onClick={() => update((d) => d.fields.splice(i, 1))}>
-                                  Remover
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : null}
-                <p style={{ margin: "9px 0 0" }}>
-                  {table.fields.length ? "Para acrescentar, selecione" : <b>Comece pelos bytes.</b>}{" "}
-                  {table.fields.length ? "" : "Selecione "}um trecho com o mouse e clique em <b>Criar campo da seleção</b>. Tipo e
-                  tamanho são sugeridos.
-                </p>
-              </>
-            ) : null}
-            </fieldset>
           </>
         )}
+        <details className="gd">
+          <summary>Guia rápido: um .ksy com as regras mais usadas</summary>
+          <pre>{guide}</pre>
+        </details>
       </div>
     </div>
   );

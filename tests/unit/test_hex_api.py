@@ -410,6 +410,40 @@ def test_draft_edits_in_place_and_approved_needs_new_version(client, auth_header
     assert listed[created["id"]]["status"] == "approved" and listed[created["id"]]["author"]
 
 
+def test_author_deletes_own_template_and_only_admin_retires_an_approved_one(
+    client, db_session, sample_case, test_user, auth_headers, admin_auth_headers
+):
+    from models.hex_panel import HexTemplate
+
+    base = "/api/v1/hex-inspector/templates"
+
+    def new():
+        return client.post(base, headers=auth_headers, json={"name": "t", "source": TEMPLATE_V1}).json()["id"]
+
+    def listed(headers):
+        return {item["id"] for item in client.get(base, headers=headers).json()["templates"]}
+
+    evidence = _upload(db_session, sample_case, test_user)
+    draft = new()
+    _export(client, evidence, auth_headers, kind="quadro", offset=0, length=8, template_id=draft)
+    assert client.delete(f"{base}/{draft}", headers=admin_auth_headers).status_code == 403
+    assert client.delete(f"{base}/{draft}", headers=auth_headers).json() == {"result": "deleted"}
+    assert draft not in listed(auth_headers) and db_session.get(HexTemplate, uuid.UUID(draft)) is None
+    assert client.delete(f"{base}/{draft}", headers=auth_headers).status_code == 404
+    (job,) = _hex_jobs(db_session, evidence)
+    assert _reproduce(db_session, job)["status"] == "MATCH"  # o derivado não depende do template existir
+
+    approved = new()
+    client.post(f"{base}/{approved}/submit", headers=auth_headers)
+    client.post(f"{base}/{approved}/approve", headers=admin_auth_headers)
+    assert client.delete(f"{base}/{approved}", headers=auth_headers).status_code == 403
+    assert client.delete(f"{base}/{approved}", headers=admin_auth_headers).json() == {"result": "retired"}
+    assert approved not in listed(auth_headers) | listed(admin_auth_headers)
+    assert client.post(f"/api/v1/hex-inspector/{evidence.id}/templates/{approved}/apply", headers=auth_headers).status_code == 404
+    row = db_session.get(HexTemplate, uuid.UUID(approved))
+    assert row.status == "retired" and row.reviewed_by and row.source == TEMPLATE_V1
+
+
 def test_proof_marks_unapproved_template(client, db_session, sample_case, test_user, auth_headers):
     evidence = _upload(db_session, sample_case, test_user)
     template = client.post(

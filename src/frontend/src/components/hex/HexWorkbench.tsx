@@ -187,7 +187,6 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
     userId: me?.id ?? null,
     isAdmin: me?.role === "admin",
     tree,
-    bytes,
     say,
     onReveal: onTemplateReveal,
   });
@@ -639,17 +638,6 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
     openTab("prv");
   }, [openTab]);
 
-  const createField = useCallback(() => {
-    if (!ready) return say("A estrutura ainda está em preparação");
-    openTab("tpl");
-    void templates.fieldFromSelection(sel).then(() =>
-      window.setTimeout(() => {
-        const inputs = rootRef.current?.querySelectorAll<HTMLInputElement>(".tpl [data-k=id]");
-        inputs?.[inputs.length - 1]?.select();
-      }, 0),
-    );
-  }, [ready, sel, templates, openTab, say]);
-
   const addMark = useCallback(
     async (title: string, nature: Nature) => {
       try {
@@ -834,7 +822,7 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   );
   let pane: React.ReactNode = null;
   if (info && bytes) {
-    if (tab === "tpl") pane = <TemplateTab t={templates} bytes={bytes} version={version} size={size} selStart={sel[0]} />;
+    if (tab === "tpl") pane = <TemplateTab t={templates} selStart={sel[0]} />;
     else if (tab === "tmp")
       pane = (
         <TimelineTab evidenceId={evidenceId} sel={sel} repeats={repeatState?.result ?? null} onPick={(id, o) => void pickById(id, o)} />
@@ -1054,7 +1042,6 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
           void templates.apply(id);
           if (id) templates.setEditingId(id);
         }}
-        onCreateField={createField}
         onMark={mark}
         onProof={proof}
         save={<SaveMenu items={saveItems} busy={saving} readOnly={!!info?.case_closed} onSave={(request) => void save(request)} />}

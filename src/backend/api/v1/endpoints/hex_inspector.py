@@ -78,6 +78,7 @@ from services.hex_template_service import (
     approve_template,
     create_template,
     new_version,
+    remove_template,
     return_template,
     submit_template,
     template_or_404,
@@ -1147,6 +1148,17 @@ def edit_template(template_id: uuid.UUID, body: TemplateBody, db: Session = Depe
     except ValueError as exc:
         # KsyError também é ValueError: texto inválido ou aprovado que não muda.
         raise HTTPException(status_code=409 if row.status == "approved" else 422, detail=str(exc)) from exc
+
+
+@template_router.delete("/templates/{template_id}")
+def delete_template(template_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    row = template_or_404(db, template_id)
+    if row is None or (row.author_id != user.id and user.role != "admin" and row.status != "approved"):
+        raise HTTPException(status_code=404, detail="Template não encontrado")
+    try:
+        return {"result": remove_template(db, row, user)}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @template_router.post("/templates/{template_id}/versions")

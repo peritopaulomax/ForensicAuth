@@ -35,7 +35,6 @@ interface Props {
   templates: { id: string; label: string }[];
   templateId: string | null;
   onTemplate: (id: string | null) => void;
-  onCreateField: () => void;
   onMark: () => void;
   onProof: () => void;
   save: React.ReactNode;
@@ -142,9 +141,6 @@ export default function HexToolbar(p: Props) {
             </option>
           ))}
         </select>
-        <button type="button" className="b pri" onClick={p.onCreateField}>
-          <Icon d="M8 3v10M3 8h10" /> Criar campo da seleção
-        </button>
       </div>
       <div className="g">
         <button type="button" className="b" title={p.readOnlyCase ? "Caso fechado: não grava" : "Tecla B"} onClick={p.onMark} disabled={p.readOnlyCase}>

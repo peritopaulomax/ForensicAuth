@@ -28,7 +28,7 @@ export default function SaveMenu({ items, busy, readOnly, onSave }: { items: Sav
     <div className="hx-save" ref={ref}>
       <button
         type="button"
-        className="b"
+        className="b pri"
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={busy || readOnly}
