@@ -365,6 +365,13 @@ class CaseTransferService:
             "protocol_number": case.protocol_number,
             "file_manifest": file_entries,
         }
+        keys_payload, unverified = self._export_keys(case.id)
+        # Impressoes digitais dentro do package.json: o package_sha256 passa a cobri-las.
+        package_meta["signing_keys"] = [
+            {"fingerprint": k["fingerprint"], "role": k["role"], "label": k.get("label")}
+            for k in keys_payload
+        ]
+        package_meta["unverified_record_ids"] = unverified
         package_meta["package_sha256"] = hashlib.sha256(
             _canonical_json(
                 {k: v for k, v in package_meta.items() if k != "package_sha256"}
@@ -388,11 +395,39 @@ class CaseTransferService:
             )
             zf.writestr("crypto/signing_key_id.txt", self.signing.key_id)
             zf.writestr("crypto/public_key.pem", self.signing.public_key_pem())
+            zf.writestr("crypto/keys.json", _canonical_json(keys_payload))
 
             for sha, src in sha_sources.items():
                 zf.write(src, f"files/{sha}")
 
         return output_path
+
+    def _export_keys(self, case_id: uuid.UUID) -> tuple[list[dict[str, Any]], list[str]]:
+        """Chave desta instalacao e todas as de origem que conferem elos do caso."""
+        from services.custody_keyring import keyring_for_case
+
+        ring = keyring_for_case(self.db, case_id, self.signing)
+        summary = ring.summarize()
+        keys = [
+            {
+                "fingerprint": self.signing.fingerprint,
+                "public_key_pem": self.signing.public_key_pem(),
+                "label": self.signing.key_id,
+                "role": "exporter",
+            }
+        ]
+        for key in ring.origin_keys:
+            keys.append(
+                {
+                    "fingerprint": key.fingerprint,
+                    "public_key_pem": key.public_key_pem,
+                    "label": key.label,
+                    "role": "origin",
+                    "source_package_sha256": key.package_sha256,
+                }
+            )
+        unverified = [item["record_id"] for item in summary["origin_key_missing"]]
+        return keys, unverified
 
     def _read_package(self, zip_path: Path) -> dict[str, Any]:
         if not zip_path.is_file():
@@ -436,6 +471,9 @@ class CaseTransferService:
             payload = self._load_from_zipfile(zf, zip_path)
 
         issues: list[str] = []
+        # Aviso, nao bloqueio: VCPs de versoes antigas nao podem ser recusados por isso.
+        # A recuperacao de chave de origem exige o hash (recover_origin_keys).
+        package_sha256_ok = self._package_sha256_ok(payload["package"])
         file_report = self._validate_files(payload, issues)
         chain_report = self._validate_chain(payload, issues)
         sig_report = self._validate_signatures(payload, issues)
@@ -462,6 +500,8 @@ class CaseTransferService:
                 "case_id": payload["case"].get("id"),
                 "exported_at": payload["package"].get("exported_at"),
                 "origin": payload["package"].get("origin"),
+                "package_sha256": payload["package"].get("package_sha256"),
+                "package_sha256_ok": package_sha256_ok,
             },
             "files": file_report,
             "chain": chain_report,
@@ -502,6 +542,7 @@ class CaseTransferService:
             "closure_signatures": read_json("case/closure_signatures.json"),
             "signing_key_id": zf.read("crypto/signing_key_id.txt").decode("utf-8").strip(),
             "public_key_pem": zf.read("crypto/public_key.pem").decode("utf-8"),
+            "keys": read_json("crypto/keys.json") if "crypto/keys.json" in names else [],
             "zip_path": zip_path,
             "zip_names": names,
         }
@@ -729,46 +770,116 @@ class CaseTransferService:
             "first_invalid": invalid,
         }
 
-    def _validate_signatures(self, payload: dict, issues: list[str]) -> dict[str, Any]:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    @staticmethod
+    def _package_keys(payload: dict, issues: list[str] | None = None) -> list[dict[str, Any]]:
+        """Chave de quem exportou + chaves de origem do keys.json, com impressao conferida.
 
-        pub = serialization.load_pem_public_key(payload["public_key_pem"].encode())
-        if not isinstance(pub, Ed25519PublicKey):
+        Se o package.json lista as impressoes (``signing_keys``), so valem chaves listadas:
+        assim o package_sha256 cobre tambem as chaves.
+        """
+        from services.custody_signing_service import _decode_public_key, public_key_fingerprint
+
+        listed = {
+            k.get("fingerprint")
+            for k in (payload["package"].get("signing_keys") or [])
+            if k.get("fingerprint")
+        }
+        candidates = [
+            {"public_key_pem": payload["public_key_pem"], "label": payload.get("signing_key_id"), "role": "exporter"}
+        ] + list(payload.get("keys") or [])
+        keys: list[dict[str, Any]] = []
+        for entry in candidates:
+            try:
+                pub = _decode_public_key(entry.get("public_key_pem") or "")
+            except Exception:
+                if issues is not None:
+                    issues.append("Chave publica invalida no pacote")
+                continue
+            fp = public_key_fingerprint(pub)
+            if entry.get("fingerprint") and entry["fingerprint"] != fp:
+                if issues is not None:
+                    issues.append("Impressao digital de chave nao confere com a chave do pacote")
+                continue
+            if listed and fp not in listed:
+                if issues is not None:
+                    issues.append("Chave no pacote fora da lista coberta pelo package_sha256")
+                continue
+            if any(k["fingerprint"] == fp for k in keys):
+                continue
+            keys.append(
+                {
+                    "fingerprint": fp,
+                    "public_key_pem": entry["public_key_pem"],
+                    "label": entry.get("label"),
+                    "role": entry.get("role") or "origin",
+                    "public_key": pub,
+                }
+            )
+        return keys
+
+    @staticmethod
+    def _package_sha256_ok(package: dict) -> bool:
+        declared = package.get("package_sha256")
+        if not declared:
+            return False
+        recomputed = hashlib.sha256(
+            _canonical_json({k: v for k, v in package.items() if k != "package_sha256"}).encode("utf-8")
+        ).hexdigest()
+        return recomputed == declared
+
+    def _validate_signatures(self, payload: dict, issues: list[str]) -> dict[str, Any]:
+        from services.custody_signing_service import verify_with_public_key
+
+        local_issues: list[str] = []
+        keys = self._package_keys(payload, local_issues)
+        issues.extend(sorted(set(local_issues)))
+        if not keys:
             issues.append("Chave publica invalida no pacote")
             return {"ok": False, "checked": 0, "invalid": []}
 
-        key_id = payload["signing_key_id"]
-        invalid = []
+        declared_unverified = {
+            str(x) for x in (payload["package"].get("unverified_record_ids") or [])
+        }
+        invalid: list[str] = []
+        missing: list[str] = []
+        by_key: dict[str, int] = {}
         checked = 0
         for rec in payload["custody_records"]:
             sig = rec.get("system_signature")
             if not sig:
                 continue
             checked += 1
-            try:
-                import base64
-
-                pub.verify(
-                    base64.b64decode(sig),
-                    rec["record_hash"].encode("utf-8"),
-                )
-                if rec.get("signing_key_id") and rec["signing_key_id"] != key_id:
-                    invalid.append(rec["id"])
-            except Exception:
+            fp = next(
+                (k["fingerprint"] for k in keys if verify_with_public_key(k["public_key"], rec["record_hash"], sig)),
+                None,
+            )
+            if fp:
+                by_key[fp] = by_key.get(fp, 0) + 1
+            elif str(rec["id"]) in declared_unverified:
+                missing.append(rec["id"])
+            else:
                 invalid.append(rec["id"])
 
         if invalid:
-            issues.append(f"{len(invalid)} assinatura(s) Ed25519 invalida(s)")
+            issues.append(
+                f"{len(invalid)} assinatura(s) Ed25519 nao conferem com nenhuma chave do pacote"
+            )
 
-        return {"ok": not invalid, "checked": checked, "invalid": invalid}
+        return {
+            "ok": not invalid,
+            "checked": checked,
+            "invalid": invalid,
+            "origin_key_missing": missing,
+            "by_key": by_key,
+            "keys": [
+                {"fingerprint": k["fingerprint"], "role": k["role"], "label": k["label"]} for k in keys
+            ],
+        }
 
     def _validate_closures(self, payload: dict, issues: list[str]) -> dict[str, Any]:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        import base64
+        from services.custody_signing_service import verify_with_public_key
 
-        pub = serialization.load_pem_public_key(payload["public_key_pem"].encode())
+        keys = self._package_keys(payload)
         builder = ForensicManifestBuilder()
         invalid = []
         for cl in payload["closures"]:
@@ -780,14 +891,10 @@ class CaseTransferService:
                 invalid.append({"closure_id": cl["id"], "reason": "manifest_hash"})
                 continue
             sig = cl.get("system_signature")
-            if sig and isinstance(pub, Ed25519PublicKey):
-                try:
-                    pub.verify(
-                        base64.b64decode(sig),
-                        cl["manifest_sha256"].encode("utf-8"),
-                    )
-                except Exception:
-                    invalid.append({"closure_id": cl["id"], "reason": "primary_sig"})
+            if sig and not any(
+                verify_with_public_key(k["public_key"], cl["manifest_sha256"], sig) for k in keys
+            ):
+                invalid.append({"closure_id": cl["id"], "reason": "primary_sig"})
 
         for sig in payload["closure_signatures"]:
             cl = next(
@@ -797,14 +904,11 @@ class CaseTransferService:
             if not cl:
                 invalid.append({"signature_id": sig["id"], "reason": "orphan_sig"})
                 continue
-            if isinstance(pub, Ed25519PublicKey):
-                try:
-                    pub.verify(
-                        base64.b64decode(sig["system_signature"]),
-                        cl["manifest_sha256"].encode("utf-8"),
-                    )
-                except Exception:
-                    invalid.append({"signature_id": sig["id"], "reason": "extra_sig"})
+            if not any(
+                verify_with_public_key(k["public_key"], cl["manifest_sha256"], sig["system_signature"])
+                for k in keys
+            ):
+                invalid.append({"signature_id": sig["id"], "reason": "extra_sig"})
 
         if invalid:
             issues.append(f"{len(invalid)} fechamento(s)/assinatura(s) invalidos")
@@ -1096,6 +1200,14 @@ class CaseTransferService:
             "package_sha256": payload["package"].get("package_sha256"),
             "records_imported": len(payload["custody_records"]),
             "evidences_imported": len(payload["evidences"]),
+            # Chaves que conferem os elos trazidos; este elo e assinado pela chave local,
+            # e e dele que a verificacao tira as chaves de origem.
+            "origin_keys": [
+                {"fingerprint": k["fingerprint"], "public_key_pem": k["public_key_pem"], "label": k["label"], "role": k["role"]}
+                for k in self._package_keys(payload)
+                if k["fingerprint"] != self.signing.fingerprint
+            ],
+            "unverified_record_ids": [str(x) for x in report["signatures"].get("origin_key_missing") or []],
         }
         CustodyService(self.db).create_record(
             record_type="case_imported",
@@ -1113,6 +1225,107 @@ class CaseTransferService:
             "chain_valid": chain.get("valid"),
             "records_imported": len(payload["custody_records"]),
             "evidences_imported": len(payload["evidences"]),
+            "signatures": {
+                "by_key": report["signatures"].get("by_key"),
+                "origin_key_missing": len(report["signatures"].get("origin_key_missing") or []),
+            },
+        }
+
+    def recover_origin_keys(self, case_id: uuid.UUID, zip_path: Path, admin: User) -> dict[str, Any]:
+        """Administrador informa o VCP original; as chaves dele entram num elo proprio.
+
+        O pacote so e aceito se o package_sha256 recalculado bater com o declarado e
+        com o de um elo case_imported deste caso. Cada chave so entra se conferir pelo
+        menos um elo trazido na importacao.
+        """
+        from services.custody_keyring import keyring_for_case
+        from services.custody_signing_service import verify_with_public_key
+
+        if getattr(admin, "role", None) != "admin":
+            raise HTTPException(status_code=403, detail="Somente administrador informa o VCP original")
+        case = self.db.query(Case).filter(Case.id == case_id).first()
+        if case is None:
+            raise HTTPException(status_code=404, detail="Caso nao encontrado")
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                payload = self._load_from_zipfile(zf, zip_path)
+        except zipfile.BadZipFile as exc:
+            raise HTTPException(status_code=422, detail="Arquivo enviado nao e um pacote VCP") from exc
+
+        package = payload["package"]
+        if not self._package_sha256_ok(package):
+            raise HTTPException(
+                status_code=422,
+                detail="package.json do pacote nao confere com o package_sha256 declarado",
+            )
+        ring = keyring_for_case(self.db, case_id, self.signing)
+        imports = [
+            r
+            for r in ring.records
+            if r.record_type == "case_imported"
+            and self.signing.verify_local(r.record_hash, r.system_signature)
+        ]
+        match = next(
+            (r for r in imports if (r.details or {}).get("package_sha256") == package["package_sha256"]),
+            None,
+        )
+        if match is None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Este pacote nao e o que foi importado neste caso (package_sha256 diferente).",
+                    "package_sha256": package["package_sha256"],
+                    "imported_package_sha256": [(r.details or {}).get("package_sha256") for r in imports],
+                },
+            )
+
+        imported_records = [
+            r for r in ring.records if int(r.chain_sequence or 0) < int(match.chain_sequence or 0) and r.system_signature
+        ]
+        known = {k.fingerprint for k in ring.origin_keys} | {ring.local_fingerprint}
+        accepted: list[dict[str, Any]] = []
+        for key in self._package_keys(payload):
+            if key["fingerprint"] in known:
+                continue
+            verified = sum(
+                1
+                for r in imported_records
+                if verify_with_public_key(key["public_key"], r.record_hash, r.system_signature)
+            )
+            if verified:
+                accepted.append(
+                    {
+                        "fingerprint": key["fingerprint"],
+                        "public_key_pem": key["public_key_pem"],
+                        "label": key["label"],
+                        "role": key["role"],
+                        "records_verified": verified,
+                    }
+                )
+        if not accepted:
+            raise HTTPException(
+                status_code=422,
+                detail="Nenhuma chave nova deste pacote confere os elos importados deste caso.",
+            )
+
+        record = CustodyService(self.db).create_record(
+            record_type="origin_keys_recovered",
+            case_id=case_id,
+            user_id=admin.id,
+            details={
+                "package_sha256": package["package_sha256"],
+                "case_imported_record_id": str(match.id),
+                "origin_keys": accepted,
+                "note": "Chaves recuperadas do VCP original informado pelo administrador; origem nao confirmada.",
+            },
+        )
+        summary = keyring_for_case(self.db, case_id, self.signing).summarize()
+        return {
+            "record_id": str(record.id),
+            "keys_added": [
+                {"fingerprint": k["fingerprint"], "records_verified": k["records_verified"]} for k in accepted
+            ],
+            "signatures": summary,
         }
 
     def _sync_analysis_jobs_for_import(self, payload: dict) -> None:

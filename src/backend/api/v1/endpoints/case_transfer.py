@@ -92,6 +92,24 @@ async def restore_case_vcp(
         tmp_path.unlink(missing_ok=True)
 
 
+@router.post("/cases/{case_id}/origin-keys")
+async def recover_origin_keys_vcp(
+    case_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Administrador informa o VCP original de um caso importado; as chaves entram em elo proprio."""
+    tmp_path = await _save_upload_to_temp(file)
+    try:
+        return CaseTransferService(db).recover_origin_keys(case_id, tmp_path, current_user)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 @router.post("/cases/import")
 async def import_case_vcp(
     file: UploadFile = File(...),

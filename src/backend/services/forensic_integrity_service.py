@@ -75,20 +75,16 @@ class ForensicIntegrityService:
             .all()
         )
 
-        invalid_sigs: List[dict] = []
-        checked_sigs = 0
-        for rec in records:
-            if rec.system_signature:
-                checked_sigs += 1
-                ok = self.signing.verify_digest_hex(
-                    rec.record_hash,
-                    rec.system_signature,
-                    rec.signing_key_id,
-                )
-                if not ok:
-                    invalid_sigs.append(
-                        {"record_id": str(rec.id), "chain_sequence": rec.chain_sequence}
-                    )
+        from services.custody_keyring import CaseKeyRing
+
+        ring = CaseKeyRing(records, self.signing, record_hash_ok=self.custody._record_hash_matches)
+        signature_summary = ring.summarize()
+        checked_sigs = signature_summary["checked"]
+        invalid_sigs: List[dict] = [
+            {"record_id": item["record_id"], "chain_sequence": item["chain_sequence"]}
+            for item in signature_summary["invalid"]
+        ]
+        record_by_id = {str(r.id): r for r in records}
 
         missing_files: List[dict] = []
         hash_mismatch: List[dict] = []
@@ -221,15 +217,19 @@ class ForensicIntegrityService:
                 {k: v for k, v in stored.items() if k != "manifest_sha256"}
             ) if stored else ""
             manifest_valid = recomputed == cl.manifest_sha256
-            sig_valid = self.signing.verify_digest_hex(
-                cl.manifest_sha256,
-                cl.system_signature,
+            anchor = record_by_id.get(str(cl.custody_record_id)) if cl.custody_record_id else None
+            imported = ring.is_imported(anchor.chain_sequence) if anchor is not None else ring.import_boundary > 0
+            primary_status, _ = ring.check_digest(
+                cl.manifest_sha256, cl.system_signature, imported=imported
             )
+            sig_valid = primary_status in ("local", "origin")
             extra_invalid = []
+            extra_missing = []
             for add in cl.additional_signatures or []:
-                if not self.signing.verify_digest_hex(
-                    cl.manifest_sha256, add.system_signature
-                ):
+                status, _ = ring.check_digest(cl.manifest_sha256, add.system_signature, imported=imported)
+                if status == "origin_key_missing":
+                    extra_missing.append(str(add.id))
+                elif status not in ("local", "origin"):
                     extra_invalid.append(str(add.id))
             closure_results.append(
                 {
@@ -237,8 +237,11 @@ class ForensicIntegrityService:
                     "closure_id": str(cl.id),
                     "manifest_valid": manifest_valid,
                     "primary_signature_valid": sig_valid,
+                    "primary_signature_status": primary_status,
                     "additional_invalid": extra_invalid,
-                    "signatures_valid": sig_valid and not extra_invalid,
+                    "additional_origin_key_missing": extra_missing,
+                    "signatures_valid": (sig_valid or primary_status == "origin_key_missing")
+                    and not extra_invalid,
                 }
             )
 
@@ -246,6 +249,20 @@ class ForensicIntegrityService:
         if checked_sigs < len(records):
             warnings.append(
                 f"{len(records) - checked_sigs} registro(s) historico(s) sem assinatura Ed25519"
+            )
+        if signature_summary["valid_origin"]:
+            warnings.append(
+                f"{len(signature_summary['valid_origin'])} assinatura(s) válida(s) pela chave de origem, "
+                "origem não confirmada"
+            )
+        if signature_summary["origin_key_missing"]:
+            warnings.append(
+                f"{len(signature_summary['origin_key_missing'])} assinatura(s) com chave de origem ausente"
+            )
+        for item in chain_result.get("acknowledged_divergences") or []:
+            warnings.append(
+                f"Divergência de selo reconhecida pelo administrador no elo {item['chain_sequence']}"
+                f" ({item.get('actor_username') or item['user_id']}): {item.get('justification') or ''}"
             )
 
         valid = (
@@ -258,12 +275,34 @@ class ForensicIntegrityService:
             and all(c.get("manifest_valid", True) for c in closure_results)
         )
 
+        if not valid:
+            status = "compromised"
+        elif signature_summary["origin_key_missing"]:
+            status = "origin_key_missing"
+        elif signature_summary["valid_origin"]:
+            status = "origin_unconfirmed"
+        elif chain_result.get("acknowledged_divergences"):
+            status = "divergence_acknowledged"
+        else:
+            status = "verified"
+
         return {
             "valid": valid,
+            "status": status,
             "chain": chain_result,
             "signatures": {
                 "checked": checked_sigs,
                 "invalid": invalid_sigs,
+                "valid_local": signature_summary["valid_local"],
+                "valid_origin": signature_summary["valid_origin"],
+                "origin_key_missing": signature_summary["origin_key_missing"],
+                "status": signature_summary["status"],
+                "status_label": signature_summary["status_label"],
+                "local_key": signature_summary["local_key"],
+                "origin_keys": [
+                    {k: v for k, v in key.items() if k != "public_key_pem"}
+                    for key in signature_summary["origin_keys"]
+                ],
             },
             "files": {
                 "checked": files_checked,

@@ -146,6 +146,11 @@ class CustodyNarrativeReportService:
         chain = CustodyService(self.db).verify_chain(case_id)
         forensic = ForensicIntegrityService(self.db).verify_case_forensic_integrity(case_id)
         signing = CustodySigningService()
+        from services.custody_keyring import CaseKeyRing
+
+        self._keyring = CaseKeyRing(
+            records, signing, record_hash_ok=CustodyService(self.db)._record_hash_matches
+        )
 
         events: list[dict[str, Any]] = []
         for rec in records:
@@ -405,11 +410,11 @@ class CustodyNarrativeReportService:
                 f"{actor} registrou o evento «{title}» na cadeia de custodia."
             )
 
-        sig_ok = None
-        if rec.system_signature and rec.record_hash:
-            sig_ok = signing.verify_digest_hex(
-                rec.record_hash, rec.system_signature, rec.signing_key_id
-            )
+        from services.custody_keyring import STATUS_LABELS, CaseKeyRing
+
+        ring = getattr(self, "_keyring", None) or CaseKeyRing([rec], signing)
+        sig_status, sig_fp = ring.check_record(rec)
+        sig_ok = None if sig_status == "unsigned" else sig_status in ("local", "origin")
 
         return {
             "sequence": rec.chain_sequence,
@@ -427,6 +432,9 @@ class CustodyNarrativeReportService:
                 "system_signature": _short_hash(rec.system_signature, 24) if rec.system_signature else None,
                 "signing_key_id": rec.signing_key_id,
                 "signature_valid": sig_ok,
+                "signature_status": sig_status,
+                "signature_status_label": STATUS_LABELS.get(sig_status),
+                "signature_fingerprint": sig_fp,
             },
         }
 
@@ -455,14 +463,14 @@ class CustodyNarrativeReportService:
                 bullets_html = f"<ul class='detail-list'>{items}</ul>"
             paras = "".join(f"<p>{html.escape(p)}</p>" for p in ev["paragraphs"])
             sig = ev["technical"].get("signature_valid")
-            sig_label = (
-                "Assinatura Ed25519 valida"
-                if sig is True
-                else "Assinatura invalida ou ausente"
-                if sig is False
-                else "Sem assinatura"
+            sig_label = "Assinatura Ed25519 " + (ev["technical"].get("signature_status_label") or "sem assinatura")
+            sig_class = (
+                "ok"
+                if ev["technical"].get("signature_status") == "local"
+                else "warn"
+                if sig is not None
+                else "muted"
             )
-            sig_class = "ok" if sig is True else "warn" if sig is False else "muted"
 
             timeline_html.append(
                 f"""
