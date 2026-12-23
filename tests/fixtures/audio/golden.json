@@ -1,0 +1,1090 @@
+{
+  "ffmpeg_version": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+  "files": {
+    "a.mp3": {
+      "sha256": "d5e646013b5f196f28d58318cae938b1a1a48f985e9cb2a9e87a1aef82b7153f",
+      "size": 481114
+    },
+    "emenda.mp3": {
+      "sha256": "d6c0ba31d0553f3eac111b0043b586c637a1d7203fa01020bc28327634e43f5a",
+      "size": 561823
+    },
+    "trunc.mp3": {
+      "sha256": "a88ade2c2e877ec839810c0567fb8e322f22715353559b8c19aa1994fada4e1f",
+      "size": 200000
+    },
+    "lacuna.mp3": {
+      "sha256": "52d47c75511f6020f83c74c15d0df5dc58e8048594c053214ddea767c83d952e",
+      "size": 481626
+    },
+    "a.opus": {
+      "sha256": "592567f6b501a77d400802d02729a1eed186739bc6679ca738d0f785fafbe548",
+      "size": 122359
+    },
+    "lixo.opus": {
+      "sha256": "224dd823bb49e8994695a6805045169ca5158865324dd9d6a34d94c27846d347",
+      "size": 126559
+    },
+    "crc.opus": {
+      "sha256": "d60d0c7c7ecbd7d3e627b1474c8456bddf3eaae655027914031d2fd840a2bf87",
+      "size": 122359
+    },
+    "meio.opus": {
+      "sha256": "367939f1eacac75360e1f1be13865aa2a3b35fda29bfe28167f096b650d1d638",
+      "size": 122375
+    },
+    "cont.opus": {
+      "sha256": "ac0d82896881aa52001e740d2d8bc7f84ca21f4b62a3ff12cbcb154e3f9368ed",
+      "size": 1633
+    },
+    "a.jpg": {
+      "sha256": "9a1b548d6cc47e48a54bca62932c73f87f845fe52380cd02e9dc752d21a66c06",
+      "size": 230
+    },
+    "jpeg_trailing.jpg": {
+      "sha256": "4b951c68dfe3d205cafdf33bc4cb338c1732168aa19f5cf4fe3d13ba8d48bf40",
+      "size": 5230
+    },
+    "a.mp4": {
+      "sha256": "633762b0e5958994f0a3581587d675130dc5572f50993924954ab1e26129b240",
+      "size": 4411
+    },
+    "mp4_trailing.mp4": {
+      "sha256": "02a399aaff3cdbc60b3959e0c5e363dfa83b2bde5faa10b4bc52ccec1558f9ad",
+      "size": 7419
+    },
+    "mp4_oversize.mp4": {
+      "sha256": "05a9e03d51f85053540baff4eb3330fd008e02a0048e2a19c27a38fd6e3ea88e",
+      "size": 4419
+    }
+  },
+  "mp3": {
+    "a.mp3": {
+      "file_size": 481114,
+      "id3v2_bytes": 44,
+      "frame_count": 1151,
+      "xing_or_info_frames": 1,
+      "audio_frame_count": 1150,
+      "duration_structural": 30.040816,
+      "gaps": [],
+      "truncated": null,
+      "param_change": null,
+      "first_frame_offset": 44,
+      "sha256": "d5e646013b5f196f28d58318cae938b1a1a48f985e9cb2a9e87a1aef82b7153f"
+    },
+    "emenda.mp3": {
+      "file_size": 561823,
+      "id3v2_bytes": 44,
+      "frame_count": 1536,
+      "xing_or_info_frames": 1,
+      "audio_frame_count": 1535,
+      "duration_structural": 40.097959,
+      "gaps": [
+        {
+          "start": 481114,
+          "length": 44
+        }
+      ],
+      "truncated": null,
+      "param_change": {
+        "offset": 481158,
+        "from": {
+          "version": "1",
+          "layer": "III",
+          "samplerate": 44100,
+          "channels": 2,
+          "bitrate": 128
+        },
+        "to": {
+          "version": "2",
+          "layer": "III",
+          "samplerate": 22050,
+          "channels": 2,
+          "bitrate": 64
+        }
+      },
+      "first_frame_offset": 44,
+      "sha256": "d6c0ba31d0553f3eac111b0043b586c637a1d7203fa01020bc28327634e43f5a"
+    },
+    "trunc.mp3": {
+      "file_size": 200000,
+      "id3v2_bytes": 44,
+      "frame_count": 478,
+      "xing_or_info_frames": 1,
+      "audio_frame_count": 477,
+      "duration_structural": 12.460408,
+      "gaps": [],
+      "truncated": {
+        "offset": 199827,
+        "expected": 418,
+        "present": 173
+      },
+      "param_change": null,
+      "first_frame_offset": 44,
+      "sha256": "a88ade2c2e877ec839810c0567fb8e322f22715353559b8c19aa1994fada4e1f"
+    },
+    "lacuna.mp3": {
+      "file_size": 481626,
+      "id3v2_bytes": 44,
+      "frame_count": 1150,
+      "xing_or_info_frames": 1,
+      "audio_frame_count": 1149,
+      "duration_structural": 30.014694,
+      "gaps": [
+        {
+          "start": 20105,
+          "length": 512
+        }
+      ],
+      "truncated": null,
+      "param_change": null,
+      "first_frame_offset": 44,
+      "sha256": "52d47c75511f6020f83c74c15d0df5dc58e8048594c053214ddea767c83d952e"
+    }
+  },
+  "opus": {
+    "a.opus": {
+      "file_size": 122359,
+      "page_count": 23,
+      "packet_count": 1003,
+      "audio_packet_count": 1001,
+      "toc_counts": {
+        "0x78": 9,
+        "0x68": 9,
+        "0xD8": 983
+      },
+      "duration_seconds": 20.0,
+      "pre_skip": 312,
+      "gaps": [],
+      "trailing_bytes": 0,
+      "crc_errors": [],
+      "continued_pages": 0,
+      "sha256": "592567f6b501a77d400802d02729a1eed186739bc6679ca738d0f785fafbe548",
+      "pages": [
+        {
+          "offset": 0,
+          "size": 47,
+          "sequence": 0,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 47,
+          "size": 89,
+          "sequence": 1,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 136,
+          "size": 4802,
+          "sequence": 2,
+          "granule": 48000,
+          "crc_ok": true
+        },
+        {
+          "offset": 4938,
+          "size": 5472,
+          "sequence": 3,
+          "granule": 96000,
+          "crc_ok": true
+        },
+        {
+          "offset": 10410,
+          "size": 5542,
+          "sequence": 4,
+          "granule": 144000,
+          "crc_ok": true
+        },
+        {
+          "offset": 15952,
+          "size": 5958,
+          "sequence": 5,
+          "granule": 192000,
+          "crc_ok": true
+        },
+        {
+          "offset": 21910,
+          "size": 6162,
+          "sequence": 6,
+          "granule": 240000,
+          "crc_ok": true
+        },
+        {
+          "offset": 28072,
+          "size": 6240,
+          "sequence": 7,
+          "granule": 288000,
+          "crc_ok": true
+        },
+        {
+          "offset": 34312,
+          "size": 6261,
+          "sequence": 8,
+          "granule": 336000,
+          "crc_ok": true
+        },
+        {
+          "offset": 40573,
+          "size": 6277,
+          "sequence": 9,
+          "granule": 384000,
+          "crc_ok": true
+        },
+        {
+          "offset": 46850,
+          "size": 6277,
+          "sequence": 10,
+          "granule": 432000,
+          "crc_ok": true
+        },
+        {
+          "offset": 53127,
+          "size": 6277,
+          "sequence": 11,
+          "granule": 480000,
+          "crc_ok": true
+        },
+        {
+          "offset": 59404,
+          "size": 6277,
+          "sequence": 12,
+          "granule": 528000,
+          "crc_ok": true
+        },
+        {
+          "offset": 65681,
+          "size": 6277,
+          "sequence": 13,
+          "granule": 576000,
+          "crc_ok": true
+        },
+        {
+          "offset": 71958,
+          "size": 6277,
+          "sequence": 14,
+          "granule": 624000,
+          "crc_ok": true
+        },
+        {
+          "offset": 78235,
+          "size": 6277,
+          "sequence": 15,
+          "granule": 672000,
+          "crc_ok": true
+        },
+        {
+          "offset": 84512,
+          "size": 6277,
+          "sequence": 16,
+          "granule": 720000,
+          "crc_ok": true
+        },
+        {
+          "offset": 90789,
+          "size": 6277,
+          "sequence": 17,
+          "granule": 768000,
+          "crc_ok": true
+        },
+        {
+          "offset": 97066,
+          "size": 6277,
+          "sequence": 18,
+          "granule": 816000,
+          "crc_ok": true
+        },
+        {
+          "offset": 103343,
+          "size": 6277,
+          "sequence": 19,
+          "granule": 864000,
+          "crc_ok": true
+        },
+        {
+          "offset": 109620,
+          "size": 6277,
+          "sequence": 20,
+          "granule": 912000,
+          "crc_ok": true
+        },
+        {
+          "offset": 115897,
+          "size": 6277,
+          "sequence": 21,
+          "granule": 960000,
+          "crc_ok": true
+        },
+        {
+          "offset": 122174,
+          "size": 185,
+          "sequence": 22,
+          "granule": 960312,
+          "crc_ok": true
+        }
+      ]
+    },
+    "lixo.opus": {
+      "file_size": 126559,
+      "page_count": 23,
+      "packet_count": 1003,
+      "audio_packet_count": 1001,
+      "toc_counts": {
+        "0x78": 9,
+        "0x68": 9,
+        "0xD8": 983
+      },
+      "duration_seconds": 20.0,
+      "pre_skip": 312,
+      "gaps": [
+        {
+          "start": 122359,
+          "length": 4200,
+          "kind": "gap"
+        }
+      ],
+      "trailing_bytes": 4200,
+      "crc_errors": [],
+      "continued_pages": 0,
+      "sha256": "224dd823bb49e8994695a6805045169ca5158865324dd9d6a34d94c27846d347",
+      "pages": [
+        {
+          "offset": 0,
+          "size": 47,
+          "sequence": 0,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 47,
+          "size": 89,
+          "sequence": 1,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 136,
+          "size": 4802,
+          "sequence": 2,
+          "granule": 48000,
+          "crc_ok": true
+        },
+        {
+          "offset": 4938,
+          "size": 5472,
+          "sequence": 3,
+          "granule": 96000,
+          "crc_ok": true
+        },
+        {
+          "offset": 10410,
+          "size": 5542,
+          "sequence": 4,
+          "granule": 144000,
+          "crc_ok": true
+        },
+        {
+          "offset": 15952,
+          "size": 5958,
+          "sequence": 5,
+          "granule": 192000,
+          "crc_ok": true
+        },
+        {
+          "offset": 21910,
+          "size": 6162,
+          "sequence": 6,
+          "granule": 240000,
+          "crc_ok": true
+        },
+        {
+          "offset": 28072,
+          "size": 6240,
+          "sequence": 7,
+          "granule": 288000,
+          "crc_ok": true
+        },
+        {
+          "offset": 34312,
+          "size": 6261,
+          "sequence": 8,
+          "granule": 336000,
+          "crc_ok": true
+        },
+        {
+          "offset": 40573,
+          "size": 6277,
+          "sequence": 9,
+          "granule": 384000,
+          "crc_ok": true
+        },
+        {
+          "offset": 46850,
+          "size": 6277,
+          "sequence": 10,
+          "granule": 432000,
+          "crc_ok": true
+        },
+        {
+          "offset": 53127,
+          "size": 6277,
+          "sequence": 11,
+          "granule": 480000,
+          "crc_ok": true
+        },
+        {
+          "offset": 59404,
+          "size": 6277,
+          "sequence": 12,
+          "granule": 528000,
+          "crc_ok": true
+        },
+        {
+          "offset": 65681,
+          "size": 6277,
+          "sequence": 13,
+          "granule": 576000,
+          "crc_ok": true
+        },
+        {
+          "offset": 71958,
+          "size": 6277,
+          "sequence": 14,
+          "granule": 624000,
+          "crc_ok": true
+        },
+        {
+          "offset": 78235,
+          "size": 6277,
+          "sequence": 15,
+          "granule": 672000,
+          "crc_ok": true
+        },
+        {
+          "offset": 84512,
+          "size": 6277,
+          "sequence": 16,
+          "granule": 720000,
+          "crc_ok": true
+        },
+        {
+          "offset": 90789,
+          "size": 6277,
+          "sequence": 17,
+          "granule": 768000,
+          "crc_ok": true
+        },
+        {
+          "offset": 97066,
+          "size": 6277,
+          "sequence": 18,
+          "granule": 816000,
+          "crc_ok": true
+        },
+        {
+          "offset": 103343,
+          "size": 6277,
+          "sequence": 19,
+          "granule": 864000,
+          "crc_ok": true
+        },
+        {
+          "offset": 109620,
+          "size": 6277,
+          "sequence": 20,
+          "granule": 912000,
+          "crc_ok": true
+        },
+        {
+          "offset": 115897,
+          "size": 6277,
+          "sequence": 21,
+          "granule": 960000,
+          "crc_ok": true
+        },
+        {
+          "offset": 122174,
+          "size": 185,
+          "sequence": 22,
+          "granule": 960312,
+          "crc_ok": true
+        }
+      ]
+    },
+    "crc.opus": {
+      "file_size": 122359,
+      "page_count": 23,
+      "packet_count": 1003,
+      "audio_packet_count": 1001,
+      "toc_counts": {
+        "0x78": 9,
+        "0x68": 9,
+        "0xD8": 983
+      },
+      "duration_seconds": 20.0,
+      "pre_skip": 312,
+      "gaps": [],
+      "trailing_bytes": 0,
+      "crc_errors": [
+        {
+          "page_index": 12,
+          "offset": 59404,
+          "stored": 2522750562,
+          "computed": 506350034
+        }
+      ],
+      "continued_pages": 0,
+      "sha256": "d60d0c7c7ecbd7d3e627b1474c8456bddf3eaae655027914031d2fd840a2bf87",
+      "pages": [
+        {
+          "offset": 0,
+          "size": 47,
+          "sequence": 0,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 47,
+          "size": 89,
+          "sequence": 1,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 136,
+          "size": 4802,
+          "sequence": 2,
+          "granule": 48000,
+          "crc_ok": true
+        },
+        {
+          "offset": 4938,
+          "size": 5472,
+          "sequence": 3,
+          "granule": 96000,
+          "crc_ok": true
+        },
+        {
+          "offset": 10410,
+          "size": 5542,
+          "sequence": 4,
+          "granule": 144000,
+          "crc_ok": true
+        },
+        {
+          "offset": 15952,
+          "size": 5958,
+          "sequence": 5,
+          "granule": 192000,
+          "crc_ok": true
+        },
+        {
+          "offset": 21910,
+          "size": 6162,
+          "sequence": 6,
+          "granule": 240000,
+          "crc_ok": true
+        },
+        {
+          "offset": 28072,
+          "size": 6240,
+          "sequence": 7,
+          "granule": 288000,
+          "crc_ok": true
+        },
+        {
+          "offset": 34312,
+          "size": 6261,
+          "sequence": 8,
+          "granule": 336000,
+          "crc_ok": true
+        },
+        {
+          "offset": 40573,
+          "size": 6277,
+          "sequence": 9,
+          "granule": 384000,
+          "crc_ok": true
+        },
+        {
+          "offset": 46850,
+          "size": 6277,
+          "sequence": 10,
+          "granule": 432000,
+          "crc_ok": true
+        },
+        {
+          "offset": 53127,
+          "size": 6277,
+          "sequence": 11,
+          "granule": 480000,
+          "crc_ok": true
+        },
+        {
+          "offset": 59404,
+          "size": 6277,
+          "sequence": 12,
+          "granule": 528000,
+          "crc_ok": false
+        },
+        {
+          "offset": 65681,
+          "size": 6277,
+          "sequence": 13,
+          "granule": 576000,
+          "crc_ok": true
+        },
+        {
+          "offset": 71958,
+          "size": 6277,
+          "sequence": 14,
+          "granule": 624000,
+          "crc_ok": true
+        },
+        {
+          "offset": 78235,
+          "size": 6277,
+          "sequence": 15,
+          "granule": 672000,
+          "crc_ok": true
+        },
+        {
+          "offset": 84512,
+          "size": 6277,
+          "sequence": 16,
+          "granule": 720000,
+          "crc_ok": true
+        },
+        {
+          "offset": 90789,
+          "size": 6277,
+          "sequence": 17,
+          "granule": 768000,
+          "crc_ok": true
+        },
+        {
+          "offset": 97066,
+          "size": 6277,
+          "sequence": 18,
+          "granule": 816000,
+          "crc_ok": true
+        },
+        {
+          "offset": 103343,
+          "size": 6277,
+          "sequence": 19,
+          "granule": 864000,
+          "crc_ok": true
+        },
+        {
+          "offset": 109620,
+          "size": 6277,
+          "sequence": 20,
+          "granule": 912000,
+          "crc_ok": true
+        },
+        {
+          "offset": 115897,
+          "size": 6277,
+          "sequence": 21,
+          "granule": 960000,
+          "crc_ok": true
+        },
+        {
+          "offset": 122174,
+          "size": 185,
+          "sequence": 22,
+          "granule": 960312,
+          "crc_ok": true
+        }
+      ]
+    },
+    "meio.opus": {
+      "file_size": 122375,
+      "page_count": 23,
+      "packet_count": 1003,
+      "audio_packet_count": 1001,
+      "toc_counts": {
+        "0x78": 9,
+        "0x68": 9,
+        "0xD8": 983
+      },
+      "duration_seconds": 20.0,
+      "pre_skip": 312,
+      "gaps": [
+        {
+          "start": 53127,
+          "length": 16,
+          "kind": "gap"
+        }
+      ],
+      "trailing_bytes": 0,
+      "crc_errors": [],
+      "continued_pages": 0,
+      "sha256": "367939f1eacac75360e1f1be13865aa2a3b35fda29bfe28167f096b650d1d638",
+      "pages": [
+        {
+          "offset": 0,
+          "size": 47,
+          "sequence": 0,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 47,
+          "size": 89,
+          "sequence": 1,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 136,
+          "size": 4802,
+          "sequence": 2,
+          "granule": 48000,
+          "crc_ok": true
+        },
+        {
+          "offset": 4938,
+          "size": 5472,
+          "sequence": 3,
+          "granule": 96000,
+          "crc_ok": true
+        },
+        {
+          "offset": 10410,
+          "size": 5542,
+          "sequence": 4,
+          "granule": 144000,
+          "crc_ok": true
+        },
+        {
+          "offset": 15952,
+          "size": 5958,
+          "sequence": 5,
+          "granule": 192000,
+          "crc_ok": true
+        },
+        {
+          "offset": 21910,
+          "size": 6162,
+          "sequence": 6,
+          "granule": 240000,
+          "crc_ok": true
+        },
+        {
+          "offset": 28072,
+          "size": 6240,
+          "sequence": 7,
+          "granule": 288000,
+          "crc_ok": true
+        },
+        {
+          "offset": 34312,
+          "size": 6261,
+          "sequence": 8,
+          "granule": 336000,
+          "crc_ok": true
+        },
+        {
+          "offset": 40573,
+          "size": 6277,
+          "sequence": 9,
+          "granule": 384000,
+          "crc_ok": true
+        },
+        {
+          "offset": 46850,
+          "size": 6277,
+          "sequence": 10,
+          "granule": 432000,
+          "crc_ok": true
+        },
+        {
+          "offset": 53143,
+          "size": 6277,
+          "sequence": 11,
+          "granule": 480000,
+          "crc_ok": true
+        },
+        {
+          "offset": 59420,
+          "size": 6277,
+          "sequence": 12,
+          "granule": 528000,
+          "crc_ok": true
+        },
+        {
+          "offset": 65697,
+          "size": 6277,
+          "sequence": 13,
+          "granule": 576000,
+          "crc_ok": true
+        },
+        {
+          "offset": 71974,
+          "size": 6277,
+          "sequence": 14,
+          "granule": 624000,
+          "crc_ok": true
+        },
+        {
+          "offset": 78251,
+          "size": 6277,
+          "sequence": 15,
+          "granule": 672000,
+          "crc_ok": true
+        },
+        {
+          "offset": 84528,
+          "size": 6277,
+          "sequence": 16,
+          "granule": 720000,
+          "crc_ok": true
+        },
+        {
+          "offset": 90805,
+          "size": 6277,
+          "sequence": 17,
+          "granule": 768000,
+          "crc_ok": true
+        },
+        {
+          "offset": 97082,
+          "size": 6277,
+          "sequence": 18,
+          "granule": 816000,
+          "crc_ok": true
+        },
+        {
+          "offset": 103359,
+          "size": 6277,
+          "sequence": 19,
+          "granule": 864000,
+          "crc_ok": true
+        },
+        {
+          "offset": 109636,
+          "size": 6277,
+          "sequence": 20,
+          "granule": 912000,
+          "crc_ok": true
+        },
+        {
+          "offset": 115913,
+          "size": 6277,
+          "sequence": 21,
+          "granule": 960000,
+          "crc_ok": true
+        },
+        {
+          "offset": 122190,
+          "size": 185,
+          "sequence": 22,
+          "granule": 960312,
+          "crc_ok": true
+        }
+      ]
+    },
+    "cont.opus": {
+      "file_size": 1633,
+      "page_count": 4,
+      "packet_count": 3,
+      "audio_packet_count": 1,
+      "toc_counts": {
+        "0xFB": 1
+      },
+      "duration_seconds": 0.12,
+      "pre_skip": 312,
+      "gaps": [],
+      "trailing_bytes": 0,
+      "crc_errors": [],
+      "continued_pages": 1,
+      "sha256": "ac0d82896881aa52001e740d2d8bc7f84ca21f4b62a3ff12cbcb154e3f9368ed",
+      "pages": [
+        {
+          "offset": 0,
+          "size": 47,
+          "sequence": 0,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 47,
+          "size": 89,
+          "sequence": 1,
+          "granule": 0,
+          "crc_ok": true
+        },
+        {
+          "offset": 136,
+          "size": 1307,
+          "sequence": 2,
+          "granule": -1,
+          "crc_ok": true
+        },
+        {
+          "offset": 1443,
+          "size": 190,
+          "sequence": 3,
+          "granule": 6072,
+          "crc_ok": true
+        }
+      ]
+    }
+  },
+  "jpeg": {
+    "a.jpg": {
+      "file_size": 230,
+      "first_eoi_offset": 228,
+      "trailing_after_eoi": 0,
+      "sha256": "9a1b548d6cc47e48a54bca62932c73f87f845fe52380cd02e9dc752d21a66c06",
+      "last_eoi_offset": 228,
+      "eoi_end": 230
+    },
+    "jpeg_trailing.jpg": {
+      "file_size": 5230,
+      "first_eoi_offset": 228,
+      "trailing_after_eoi": 5000,
+      "sha256": "4b951c68dfe3d205cafdf33bc4cb338c1732168aa19f5cf4fe3d13ba8d48bf40",
+      "last_eoi_offset": 228,
+      "eoi_end": 230
+    }
+  },
+  "mp4": {
+    "a.mp4": {
+      "file_size": 4411,
+      "boxes": [
+        {
+          "type": "ftyp",
+          "offset": 0,
+          "size": 32,
+          "truncated": false
+        },
+        {
+          "type": "free",
+          "offset": 32,
+          "size": 8,
+          "truncated": false
+        },
+        {
+          "type": "mdat",
+          "offset": 40,
+          "size": 2818,
+          "truncated": false
+        },
+        {
+          "type": "moov",
+          "offset": 2858,
+          "size": 1553,
+          "truncated": false
+        }
+      ],
+      "unrecognized": [],
+      "oversize": [],
+      "sha256": "633762b0e5958994f0a3581587d675130dc5572f50993924954ab1e26129b240"
+    },
+    "mp4_trailing.mp4": {
+      "file_size": 7419,
+      "boxes": [
+        {
+          "type": "ftyp",
+          "offset": 0,
+          "size": 32,
+          "truncated": false
+        },
+        {
+          "type": "free",
+          "offset": 32,
+          "size": 8,
+          "truncated": false
+        },
+        {
+          "type": "mdat",
+          "offset": 40,
+          "size": 2818,
+          "truncated": false
+        },
+        {
+          "type": "moov",
+          "offset": 2858,
+          "size": 1553,
+          "truncated": false
+        },
+        {
+          "type": "\u0000\u0000\u0000\u0000",
+          "offset": 4411,
+          "size": 1482184792,
+          "truncated": true
+        }
+      ],
+      "unrecognized": [
+        {
+          "start": 4411,
+          "length": 3008
+        }
+      ],
+      "oversize": [
+        {
+          "offset": 4411,
+          "declared": 1482184792,
+          "file_size": 7419
+        }
+      ],
+      "sha256": "02a399aaff3cdbc60b3959e0c5e363dfa83b2bde5faa10b4bc52ccec1558f9ad"
+    },
+    "mp4_oversize.mp4": {
+      "file_size": 4419,
+      "boxes": [
+        {
+          "type": "ftyp",
+          "offset": 0,
+          "size": 32,
+          "truncated": false
+        },
+        {
+          "type": "free",
+          "offset": 32,
+          "size": 8,
+          "truncated": false
+        },
+        {
+          "type": "mdat",
+          "offset": 40,
+          "size": 2818,
+          "truncated": false
+        },
+        {
+          "type": "moov",
+          "offset": 2858,
+          "size": 1553,
+          "truncated": false
+        },
+        {
+          "type": "free",
+          "offset": 4411,
+          "size": 4294967295,
+          "truncated": true
+        }
+      ],
+      "unrecognized": [
+        {
+          "start": 4411,
+          "length": 8
+        }
+      ],
+      "oversize": [
+        {
+          "offset": 4411,
+          "declared": 4294967295,
+          "file_size": 4419
+        }
+      ],
+      "sha256": "05a9e03d51f85053540baff4eb3330fd008e02a0048e2a19c27a38fd6e3ea88e"
+    }
+  },
+  "ogg_crc_algorithm": {
+    "empty": 0,
+    "123456789": 2309065087
+  }
+}
