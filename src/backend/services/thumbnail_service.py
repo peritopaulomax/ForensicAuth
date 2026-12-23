@@ -79,7 +79,7 @@ def _video_thumbnail_ffmpeg(file_path: Path) -> BytesIO | None:
                 "-",
             ],
             capture_output=True,
-            timeout=60,
+            timeout=180 if file_path.stat().st_size > 500 * 1024 * 1024 else 60,
             check=False,
         )
     except (subprocess.TimeoutExpired, OSError):

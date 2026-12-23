@@ -317,6 +317,24 @@ def ensure_migrate_analista_to_perito(engine: Engine) -> None:
         conn.commit()
 
 
+def ensure_evidence_file_size_bigint(engine: Engine) -> None:
+    """PostgreSQL Integer nao comporta 5 GB. SQLite ja usa inteiro de 64 bits."""
+    if engine.dialect.name != "postgresql":
+        return
+    inspector = inspect(engine)
+    if "evidences" not in inspector.get_table_names():
+        return
+    columns = {c["name"]: c for c in inspector.get_columns("evidences")}
+    col = columns.get("file_size")
+    if col is None:
+        return
+    if "BIGINT" in str(col["type"]).upper():
+        return
+    with engine.connect() as conn:
+        conn.execute(text("ALTER TABLE evidences ALTER COLUMN file_size TYPE BIGINT"))
+        conn.commit()
+
+
 def ensure_migrate_em_andamento_to_aberto(engine: Engine) -> None:
     """Caso aberto engloba em andamento — normaliza registros historicos."""
     inspector = inspect(engine)

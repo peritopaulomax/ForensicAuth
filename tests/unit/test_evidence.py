@@ -180,9 +180,62 @@ class TestEvidenceService:
         with pytest.raises(EvidenceUploadError, match="nao suportado"):
             service.upload_evidence(
                 case_id=sample_case.id,
-                filename="archive.zip",
-                mime_type="application/zip",
+                filename="payload.exe",
+                mime_type="application/octet-stream",
                 file_obj=file_obj,
+                uploaded_by=test_user.id,
+            )
+
+    def test_accept_zip_xml_json_as_documento(self, db_session, sample_case, test_user):
+        service = EvidenceService(db_session)
+        samples = (
+            ("pacote.zip", "application/zip", b"PK\x03\x04rest"),
+            ("nota.xml", "application/xml", b"<a/>"),
+            ("dados.json", "application/json", b"{}"),
+        )
+        for name, mime, content in samples:
+            evidence = service.upload_evidence(
+                case_id=sample_case.id,
+                filename=name,
+                mime_type=mime,
+                file_obj=io.BytesIO(content),
+                uploaded_by=test_user.id,
+            )
+            assert evidence.file_type == "documento"
+
+    def test_accept_heic_ts_jp2(self, db_session, sample_case, test_user):
+        service = EvidenceService(db_session)
+        assert service._infer_file_type("image/heic", "foto.heic") == "imagem"
+        assert service._infer_file_type("video/mp2t", "fluxo.ts") == "video"
+        assert service._infer_file_type("image/jp2", "scan.jp2") == "imagem"
+
+    def test_reject_above_configured_limit(self, db_session, sample_case, test_user, monkeypatch):
+        monkeypatch.setattr(
+            "services.evidence_service.max_evidence_bytes",
+            lambda: 8,
+        )
+        service = EvidenceService(db_session)
+        with pytest.raises(EvidenceUploadError, match="tamanho maximo"):
+            service.upload_evidence(
+                case_id=sample_case.id,
+                filename="foto.jpg",
+                mime_type="image/jpeg",
+                file_obj=io.BytesIO(b"\xff\xd8\xff\xe0xxxxx"),
+                uploaded_by=test_user.id,
+            )
+
+    def test_reject_when_disk_has_no_margin(self, db_session, sample_case, test_user, monkeypatch):
+        class Usage:
+            free = 1
+
+        monkeypatch.setattr("services.evidence_service.shutil.disk_usage", lambda _path: Usage())
+        service = EvidenceService(db_session)
+        with pytest.raises(EvidenceUploadError, match="disco"):
+            service.upload_evidence(
+                case_id=sample_case.id,
+                filename="foto.jpg",
+                mime_type="image/jpeg",
+                file_obj=io.BytesIO(b"\xff\xd8\xff\xe0"),
                 uploaded_by=test_user.id,
             )
 

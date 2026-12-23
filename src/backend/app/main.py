@@ -26,6 +26,7 @@ from app.db_migrations import (
     ensure_custody_job_fk_on_delete_set_null,
     ensure_custody_lifecycle_tables,
     ensure_custody_signing_columns,
+    ensure_evidence_file_size_bigint,
     ensure_evidence_soft_delete_columns,
     ensure_password_set_column,
     ensure_refresh_tokens_table,
@@ -71,6 +72,7 @@ async def lifespan(app: FastAPI):
     # Idempotent column/table backfills for existing databases.
     ensure_password_set_column(engine)
     ensure_evidence_soft_delete_columns(engine)
+    ensure_evidence_file_size_bigint(engine)
     ensure_case_soft_delete_columns(engine)
     ensure_custody_job_fk_on_delete_set_null(engine)
     ensure_custody_chain_sequence_column(engine)

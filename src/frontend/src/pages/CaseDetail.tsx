@@ -1193,7 +1193,7 @@ export default function CaseDetail() {
             </p>
             <p style={{ margin: 0, color: "#9ca3af", fontSize: "0.75rem" }}>
               {uploadGroupLabel.trim()
-                ? "Imagens, audio, video e PDF. Limite 500MB por arquivo."
+                ? "Imagens, audio, video, PDF, ZIP, XML e JSON. Limite 5 GB por arquivo."
                 : "Informe o rotulo acima para habilitar o upload."}
             </p>
           </div>

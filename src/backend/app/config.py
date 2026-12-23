@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     UPLOAD_DIR: str = Field(default="./data/uploads")
     RESULTS_DIR: str = Field(default="./data/results")
     DERIVATIVES_DIR: str = Field(default="./data/derivatives")
+    # 5 GiB. nginx client_max_body_size must stay aligned (5120m).
+    MAX_EVIDENCE_BYTES: int = Field(default=5 * 1024 * 1024 * 1024, ge=1)
+    UPLOAD_DISK_MARGIN_BYTES: int = Field(default=64 * 1024 * 1024, ge=0)
     JOB_PREVIEW_RETENTION_DAYS: int = Field(default=0, ge=0, le=365)
     JOB_PREVIEW_DAILY_CLEANUP: bool = Field(default=True)
     JOB_PREVIEW_CLEANUP_HOUR: int = Field(default=2, ge=0, le=23)

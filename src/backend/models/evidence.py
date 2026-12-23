@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import Column, String, Integer, ForeignKey, DateTime, Enum, JSON
+from sqlalchemy import Column, String, BigInteger, ForeignKey, DateTime, Enum, JSON
 from app.utils import utc_now
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -18,7 +18,7 @@ class Evidence(Base):
     filename = Column(String(255), nullable=False)
     original_filename = Column(String(255), nullable=False)
     file_path = Column(String(512), nullable=False)
-    file_size = Column(Integer, nullable=False)
+    file_size = Column(BigInteger, nullable=False)
     file_type = Column(
         Enum("imagem", "audio", "video", "pdf", "documento", name="evidence_type"),
         nullable=False,

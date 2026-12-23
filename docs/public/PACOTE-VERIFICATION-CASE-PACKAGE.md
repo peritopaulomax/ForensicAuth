@@ -294,7 +294,7 @@ Requer autenticação JWT. Import exige perfil que pode criar casos (perito/admi
 - Armazene VCP em mídia com hash verificado (SHA-256 do arquivo ZIP).
 - Na importação, confirme protocolo e `case_id` no relatório antes de `confirm=true`.
 - Mantenha backup da chave privada da instância **exportadora** separado do pacote (pacote só traz pública).
-- Para pacotes grandes (&gt;500 MB), configure timeout e `client_max_body_size` no nginx.
+- Para pacotes grandes (até 5 GB por evidência), o nginx usa `client_max_body_size 5120m` e tempos de proxy de 3600 s. O VCP grava cada evidência em fluxo, sem carregar o arquivo inteiro.
 
 ---
 

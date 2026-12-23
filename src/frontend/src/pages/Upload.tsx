@@ -67,7 +67,7 @@ export default function Upload() {
             type="file"
             onChange={(e) => setFile(e.target.files?.[0] || null)}
             required
-            accept="image/*,audio/*,video/*,application/pdf"
+            accept="image/*,audio/*,video/*,application/pdf,.heic,.heif,.jp2,.ts,.zip,.xml,.json"
           />
           {file && (
             <small>

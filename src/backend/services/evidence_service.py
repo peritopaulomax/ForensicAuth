@@ -32,6 +32,11 @@ MIME_TYPE_MAP = {
     "image/tiff": "imagem",
     "image/bmp": "imagem",
     "image/webp": "imagem",
+    "image/heic": "imagem",
+    "image/heif": "imagem",
+    "image/jp2": "imagem",
+    "image/jpx": "imagem",
+    "image/jpeg2000": "imagem",
     "audio/mpeg": "audio",
     "audio/mp3": "audio",
     "audio/wav": "audio",
@@ -46,10 +51,23 @@ MIME_TYPE_MAP = {
     "video/avi": "video",
     "video/x-msvideo": "video",
     "video/mpeg": "video",
+    "video/mp2t": "video",
+    "video/MP2T": "video",
     "application/pdf": "pdf",
+    "application/zip": "documento",
+    "application/x-zip-compressed": "documento",
+    "application/xml": "documento",
+    "text/xml": "documento",
+    "application/json": "documento",
+    "text/json": "documento",
 }
 
-MAX_FILE_SIZE = 500 * 1024 * 1024  # 500 MB
+# Compatibilidade com testes e chamadas antigas. O limite efetivo vem de Settings.
+MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024
+
+
+def max_evidence_bytes() -> int:
+    return int(get_settings().MAX_EVIDENCE_BYTES)
 
 
 class EvidenceUploadError(Exception):
@@ -85,12 +103,14 @@ class EvidenceService:
             if mapped:
                 return mapped
         # Extension when MIME is missing or unmapped.
-        if ext in (".jpg", ".jpeg", ".png", ".tiff", ".tif", ".bmp", ".webp"):
+        if ext in (".jpg", ".jpeg", ".png", ".tiff", ".tif", ".bmp", ".webp", ".heic", ".heif", ".jp2", ".jpx", ".j2k"):
             return "imagem"
-        if ext in (".mp4", ".avi", ".mpeg", ".mpg", ".mov"):
+        if ext in (".mp4", ".avi", ".mpeg", ".mpg", ".mov", ".ts", ".mts", ".m2ts"):
             return "video"
         if ext == ".pdf":
             return "pdf"
+        if ext in (".zip", ".xml", ".json"):
+            return "documento"
         raise EvidenceUploadError(f"Tipo de arquivo nao suportado: {ext or mime_type}")
 
     @staticmethod
@@ -211,9 +231,18 @@ class EvidenceService:
 
         if file_size == 0:
             raise EvidenceUploadError("Arquivo vazio nao permitido")
-        if file_size > MAX_FILE_SIZE:
+        limit = max_evidence_bytes()
+        if file_size > limit:
             raise EvidenceUploadError(
-                f"Arquivo excede o tamanho maximo de {MAX_FILE_SIZE // (1024 * 1024)} MB"
+                f"Arquivo excede o tamanho maximo de {limit // (1024 * 1024)} MB"
+            )
+        upload_dir = Path(self.settings.UPLOAD_DIR)
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(upload_dir).free
+        margin = int(self.settings.UPLOAD_DISK_MARGIN_BYTES)
+        if free < file_size + margin:
+            raise EvidenceUploadError(
+                "Espaco em disco insuficiente para gravar a evidencia"
             )
 
         file_type = self._infer_file_type(mime_type, filename)
@@ -231,7 +260,6 @@ class EvidenceService:
         evidence_id = uuid.uuid4()
         ext = Path(filename).suffix
         stored_filename = f"{evidence_id}{ext}"
-        upload_dir = Path(self.settings.UPLOAD_DIR)
         file_path = upload_dir / stored_filename
 
         file_obj.seek(0)

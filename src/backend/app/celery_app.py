@@ -30,8 +30,8 @@ celery_app.conf.update(
     },
     task_annotations={
         "tasks.analysis_tasks.run_forensic_analysis_cpu": {
-            "time_limit": 600,
-            "soft_time_limit": 540,
+            "time_limit": 3600,
+            "soft_time_limit": 3300,
         },
         "tasks.analysis_tasks.run_forensic_analysis_gpu": {
             "time_limit": 3600,
