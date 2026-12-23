@@ -30,6 +30,7 @@ import {
 import { parseJpegStructureMatrix, type JpegStructureMatrixPayload } from "@/utils/jpegStructureMatrix";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import HexJumpLink from "@/components/hex/HexJumpLink";
+import { readActiveAnalysis } from "@/lib/activeAnalysisStorage";
 
 export default function JpegStructureCompareAnalysis() {
   const { caseId } = useParams<{ caseId: string }>();
@@ -65,8 +66,21 @@ export default function JpegStructureCompareAnalysis() {
       .then((evs) => {
         const list = filterJpegEvidences(filterForensicAuthEvidences(evs));
         setImages(list);
+        const valid = new Set(list.map((e) => e.id));
+        // Na volta do painel hexadecimal, a seleção e a aba do job gravado reabrem o mesmo resultado.
+        const stored = readActiveAnalysis();
+        const restore =
+          stored && !stored.saved && stored.technique === "jpeg_structure_compare" && stored.pathname === window.location.pathname
+            ? stored.parameters
+            : null;
+        const ids = (value: unknown) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && valid.has(id)) : []);
+        if (restore && ids(restore.questioned_evidence_ids).length) {
+          setMatrixTab(restore.mode === "all_pairs" ? "all_pairs" : "with_reference");
+          setSelectedRefIds(new Set(ids(restore.reference_evidence_ids)));
+          setSelectedIds(new Set(ids(restore.questioned_evidence_ids)));
+          return;
+        }
         setSelectedIds((prev) => {
-          const valid = new Set(list.map((e) => e.id));
           const kept = [...prev].filter((id) => valid.has(id));
           return kept.length > 0 ? new Set(kept) : new Set(list.slice(0, Math.min(3, list.length)).map((e) => e.id));
         });
@@ -518,6 +532,20 @@ export default function JpegStructureCompareAnalysis() {
                 matrixTab === "with_reference" ? selectReferencePattern : undefined
               }
               dqtHover={dqtTooltip.handlers}
+              bytesLink={(evidenceId, marker) =>
+                caseId && marker.offset != null ? (
+                  <HexJumpLink
+                    caseId={caseId}
+                    evidenceId={evidenceId}
+                    offset={marker.offset}
+                    length={marker.byte_length ?? 1}
+                    origin="Comparação estrutural JPEG"
+                    className="jpeg-compare-grid__bytes"
+                  >
+                    bytes
+                  </HexJumpLink>
+                ) : null
+              }
             />
           </JpegCompareErrorBoundary>
           {renderGridDerivativeActions()}
@@ -525,7 +553,7 @@ export default function JpegStructureCompareAnalysis() {
       )}
       {caseId && selectedOrdered[0] && (
         <p style={{ marginTop: "0.75rem" }}>
-          <HexJumpLink caseId={caseId} evidenceId={selectedOrdered[0].id} />
+          <HexJumpLink caseId={caseId} evidenceId={selectedOrdered[0].id} origin="Comparação estrutural JPEG" />
         </p>
       )}
     </div>

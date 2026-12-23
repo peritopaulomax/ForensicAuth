@@ -14,6 +14,7 @@ import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import type { Evidence } from "@/types/api";
 import { scrollableListStyle } from "@/styles/listHeights";
 import HexJumpLink from "@/components/hex/HexJumpLink";
+import { rangeSpan } from "@/components/hex/hexNav";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import {
   collectRootPaths,
@@ -26,6 +27,25 @@ import {
 } from "@/utils/isoBmffTreeDiff";
 
 type ViewMode = "single" | "compare";
+
+/** Evidência e origem para o "Ver nos bytes" de cada caixa, atom e achado. */
+type HexRef = { caseId: string; evidenceId: string; keep: Record<string, string | null> };
+const HEX_ORIGIN = "Parser ISO BMFF";
+
+function BytesLink({ hex, offset, length }: { hex?: HexRef; offset: number; length: number }) {
+  if (!hex || !Number.isSafeInteger(offset) || offset < 0) return null;
+  return (
+    <HexJumpLink
+      caseId={hex.caseId}
+      evidenceId={hex.evidenceId}
+      offset={offset}
+      length={length > 0 ? length : 1}
+      origin={HEX_ORIGIN}
+      keep={hex.keep}
+      style={{ fontFamily: "inherit", fontSize: "0.74rem" }}
+    />
+  );
+}
 type DetailTab = "metadata" | "special";
 
 type SpecialAtom = {
@@ -115,7 +135,8 @@ export default function IsoMediaStructureAnalysis() {
         const list = filterForensicAuthEvidences(evs).filter((e) => e.file_type === "video");
         setVideos(list);
         if (list.length > 0) {
-          setSelectedId(list[0].id);
+          const wanted = new URLSearchParams(window.location.search).get("evidence");
+          setSelectedId((list.find((e) => e.id === wanted) ?? list[0]).id);
           setLeftId(list[0].id);
           setRightId(list.length > 1 ? list[1].id : list[0].id);
         }
@@ -250,6 +271,7 @@ export default function IsoMediaStructureAnalysis() {
   }
 
   if (!caseId) return null;
+  const singleHex: HexRef | undefined = selectedId ? { caseId, evidenceId: selectedId, keep: { evidence: selectedId } } : undefined;
 
   return (
     <TechniquePageShell
@@ -317,19 +339,19 @@ export default function IsoMediaStructureAnalysis() {
             {singleJob.error && <MessageBox type="err" text={singleJob.error} />}
             {selectedId && caseId && (
               <p style={{ margin: "0.6rem 0 0" }}>
-                <HexJumpLink caseId={caseId} evidenceId={selectedId} />
+                <HexJumpLink caseId={caseId} evidenceId={selectedId} origin={HEX_ORIGIN} keep={{ evidence: selectedId }} />
               </p>
             )}
           </AnalysisPanel>
 
           {parsedSingle && (
             <>
-              <SummaryPanel result={parsedSingle.result} udtaCount={parsedSingle.udtaAtoms.length} metaCount={parsedSingle.metaAtoms.length} />
+              <SummaryPanel result={parsedSingle.result} udtaCount={parsedSingle.udtaAtoms.length} metaCount={parsedSingle.metaAtoms.length} hex={singleHex} />
               <AnalysisPanel title="Arvore hierarquica de atoms/boxes">
                 <p style={hintStyle}>Clique no triangulo para expandir/recolher. Offsets e tamanhos em bytes.</p>
                 <div style={treeScrollBoxStyle}>
                   {parsedSingle.tree.map((node) => (
-                    <TreeNodeRow key={node.path} node={node} depth={0} expanded={expanded} onToggle={toggleNode} />
+                    <TreeNodeRow key={node.path} node={node} depth={0} expanded={expanded} onToggle={toggleNode} hex={singleHex} />
                   ))}
                 </div>
                 {derivativeActions(parsedSingle.jobId, "isom_tree.txt", "isomedia_parser_tree_txt", "Salvar arvore TXT")}
@@ -345,8 +367,8 @@ export default function IsoMediaStructureAnalysis() {
               </AnalysisPanel>
 
               <AnalysisPanel title="Busca em atoms udta e meta">
-                <AtomSection title="Atoms udta" atoms={parsedSingle.udtaAtoms} />
-                <AtomSection title="Atoms meta" atoms={parsedSingle.metaAtoms} maxHeight={META_ATOM_SCROLL_HEIGHT} />
+                <AtomSection title="Atoms udta" atoms={parsedSingle.udtaAtoms} hex={singleHex} />
+                <AtomSection title="Atoms meta" atoms={parsedSingle.metaAtoms} maxHeight={META_ATOM_SCROLL_HEIGHT} hex={singleHex} />
                 {derivativeActions(parsedSingle.jobId, "udta_atoms.json", "isomedia_parser_udta_atoms", "Salvar relatorio udta")}
                 {derivativeActions(parsedSingle.jobId, "meta_atoms.json", "isomedia_parser_meta_atoms", "Salvar relatorio meta")}
                 {derivativeActions(parsedSingle.jobId, "isom_structure_graph.json", "isomedia_parser_graph_json", "Salvar grafo JSON")}
@@ -540,10 +562,12 @@ function SummaryPanel({
   result,
   udtaCount,
   metaCount,
+  hex,
 }: {
   result: Record<string, unknown>;
   udtaCount: number;
   metaCount: number;
+  hex?: HexRef;
 }) {
   return (
     <AnalysisPanel title="Resumo">
@@ -565,11 +589,20 @@ function SummaryPanel({
       ) : null}
       {Array.isArray(result.findings_v2) && (result.findings_v2 as unknown[]).length > 0 ? (
         <ul style={{ margin: "0.35rem 0 0", paddingLeft: "1.1rem", fontSize: "0.82rem" }}>
-          {(result.findings_v2 as Array<Record<string, unknown>>).map((item, index) => (
-            <li key={`${String(item.code)}-${index}`}>
-              {String(item.code ?? "")}: {String(item.message ?? "")}
-            </li>
-          ))}
+          {(result.findings_v2 as Array<Record<string, unknown>>).map((item, index) => {
+            const span = rangeSpan(item.ranges);
+            return (
+              <li key={`${String(item.code)}-${index}`} data-finding={String(item.code ?? "")}>
+                {String(item.code ?? "")}: {String(item.message ?? "")}
+                {span ? (
+                  <>
+                    {" "}
+                    <BytesLink hex={hex} offset={span.offset} length={span.length} />
+                  </>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </AnalysisPanel>
@@ -600,6 +633,7 @@ function TreeNodeRow({
   onToggle,
   diffLookup,
   onAlignPath,
+  hex,
 }: {
   node: TreeNode;
   depth: number;
@@ -607,6 +641,7 @@ function TreeNodeRow({
   onToggle: (path: string) => void;
   diffLookup?: Map<string, NodeDiffStatus>;
   onAlignPath?: (path: string) => void;
+  hex?: HexRef;
 }) {
   const children = node.children || [];
   const hasChildren = children.length > 0;
@@ -668,6 +703,7 @@ function TreeNodeRow({
         <span style={{ fontWeight: 700 }}>{node.type}</span>
         <span style={{ color: "#6b7280" }}>offset={node.offset}</span>
         <span style={{ color: "#6b7280" }}>size={node.size}</span>
+        <BytesLink hex={hex} offset={node.offset} length={node.size} />
       </div>
       {hasChildren &&
         isOpen &&
@@ -680,13 +716,24 @@ function TreeNodeRow({
             onToggle={onToggle}
             diffLookup={diffLookup}
             onAlignPath={onAlignPath}
+            hex={hex}
           />
         ))}
     </div>
   );
 }
 
-function AtomSection({ title, atoms, maxHeight = 220 }: { title: string; atoms: SpecialAtom[]; maxHeight?: number }) {
+function AtomSection({
+  title,
+  atoms,
+  maxHeight = 220,
+  hex,
+}: {
+  title: string;
+  atoms: SpecialAtom[];
+  maxHeight?: number;
+  hex?: HexRef;
+}) {
   return (
     <div style={{ marginBottom: "1rem" }}>
       <h4 style={{ margin: "0 0 0.5rem", fontSize: "0.9rem", color: "#374151" }}>
@@ -699,7 +746,8 @@ function AtomSection({ title, atoms, maxHeight = 220 }: { title: string; atoms: 
           {atoms.map((atom) => (
             <div key={atom.id} style={{ marginBottom: 10, paddingBottom: 8, borderBottom: "1px dashed #e5e7eb" }}>
               <div style={{ fontSize: "0.8rem", color: "#374151", marginBottom: 4 }}>
-                <strong>{atom.path}</strong> · offset={atom.offset} · size={atom.size}
+                <strong>{atom.path}</strong> · offset={atom.offset} · size={atom.size}{" "}
+                <BytesLink hex={hex} offset={atom.offset} length={atom.size} />
                 {atom.preview_mode === "text" && atom.preview ? (
                   <span style={{ display: "block", marginTop: 4, color: "#6b7280" }}>
                     Texto: {atom.preview}

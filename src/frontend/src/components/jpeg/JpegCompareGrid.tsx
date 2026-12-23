@@ -1,4 +1,4 @@
-import { Fragment, useMemo } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 import {
   markerAtPosition,
   MARKER_CELL_BG,
@@ -12,6 +12,8 @@ import {
 import { markerHasDqtTables } from "@/utils/jpegDqtMatrix";
 import { buildCompareGridRowAliases } from "@/utils/jpegMatrixAliases";
 
+export type BytesLink = (evidenceId: string, marker: JpegMarkerDump) => ReactNode;
+
 export type DqtHoverHandlers = {
   onDqtEnter: (marker: JpegMarkerDump, el: HTMLElement) => void;
   onDqtLeave: () => void;
@@ -24,6 +26,7 @@ export default function JpegCompareGrid({
   onToggleThumb,
   onSelectReferencePattern,
   dqtHover,
+  bytesLink,
 }: {
   data: JpegComparePayload;
   expandedThumbs: Set<string>;
@@ -31,6 +34,8 @@ export default function JpegCompareGrid({
   onToggleThumb: (key: string) => void;
   onSelectReferencePattern?: (evidenceId: string) => void;
   dqtHover: DqtHoverHandlers;
+  /** Link para o trecho do marcador no painel hexadecimal. */
+  bytesLink?: BytesLink;
 }) {
   const maxPositions = data.max_positions;
   const hasSections = data.comparisons.some((r) => r.row_section === "questioned");
@@ -75,6 +80,7 @@ export default function JpegCompareGrid({
                 onToggleThumb={onToggleThumb}
                 onSelectReferencePattern={onSelectReferencePattern}
                 dqtHover={dqtHover}
+                bytesLink={bytesLink}
               />
             </Fragment>
           ))}
@@ -103,6 +109,7 @@ function ComparisonRows({
   onToggleThumb,
   onSelectReferencePattern,
   dqtHover,
+  bytesLink,
 }: {
   row: FileComparisonRow;
   rowIndex: number;
@@ -114,6 +121,7 @@ function ComparisonRows({
   onToggleThumb: (key: string) => void;
   onSelectReferencePattern?: (evidenceId: string) => void;
   dqtHover: DqtHoverHandlers;
+  bytesLink?: BytesLink;
 }) {
   const bg = ROW_BG[rowStatus(row)];
   const label = row.filename || row.label || "—";
@@ -175,6 +183,7 @@ function ComparisonRows({
               expandedThumbs={expandedThumbs}
               onToggleThumb={onToggleThumb}
               dqtHover={dqtHover}
+              bytes={row.evidence_id && bytesLink ? (m) => bytesLink(row.evidence_id as string, m) : undefined}
             />
           )
         )}
@@ -230,6 +239,7 @@ function MarkerCell({
   expandedThumbs,
   onToggleThumb,
   dqtHover,
+  bytes,
 }: {
   cell?: CompareCell;
   marker?: JpegMarkerDump;
@@ -238,6 +248,7 @@ function MarkerCell({
   expandedThumbs: Set<string>;
   onToggleThumb: (key: string) => void;
   dqtHover: DqtHoverHandlers;
+  bytes?: (marker: JpegMarkerDump) => ReactNode;
 }) {
   if (!cell) {
     return <td className="jpeg-compare-grid__marker-cell jpeg-compare-grid__marker-cell--empty">—</td>;
@@ -287,6 +298,7 @@ function MarkerCell({
         ) : (
           <span title={cellTitle}>{label}</span>
         )}
+        {bytes && marker ? bytes(marker) : null}
         {showPlus && (
           <button
             type="button"

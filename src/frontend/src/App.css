@@ -1603,3 +1603,11 @@ button[type="submit"]:disabled {
 .jpeg-dqt-matrix__cell--zero {
   background: #f3f4f6;
 }
+
+.jpeg-compare-grid__bytes {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.68rem;
+  color: #0369a1;
+  text-decoration: underline;
+}

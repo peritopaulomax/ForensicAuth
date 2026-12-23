@@ -127,6 +127,7 @@ type ObjectView = {
   is_image?: boolean;
   stored_hex?: string;
   file_offset?: number | null;
+  stored_length?: number | null;
   refs_to?: Array<{ num: number; gen: number; kind?: string }>;
   refs_from?: Array<{ num: number; gen: number; kind?: string }>;
   notes?: string[];
@@ -580,6 +581,7 @@ export default function PDFInspectorAnalysis() {
     useGroupAwareEvidence(caseId!, applyEvidence);
 
   const params = useMemo(() => (password ? { password } : {}), [password]);
+  const hexKeep = { evidence: evidenceId, source: selectionSource === "derivative" ? "derivative" : null };
 
   const pwdParams = useMemo((): Record<string, string> => {
     return password ? { password } : {};
@@ -639,6 +641,9 @@ export default function PDFInspectorAnalysis() {
     });
     setStatusNote(data.summary?.filename || "");
     if (data.recovered) setShowWarnings(true);
+    // Volta do painel hexadecimal: reabre o objeto que estava na tela.
+    const wanted = /^(\d+)-(\d+)$/.exec(new URLSearchParams(window.location.search).get("obj") || "");
+    if (wanted) void showObject(Number(wanted[1]), Number(wanted[2]));
     const ends = Object.keys(data.stored?.ends || {});
     if (ends.length >= 2) {
       setDiffA(ends[0]);
@@ -1395,15 +1400,25 @@ export default function PDFInspectorAnalysis() {
           {bootstrap?.recovered ? " · reconstrução qpdf" : ""}
         </div>
       )}
-      {evidenceId && caseId && (
-        <p style={{ margin: 0 }}>
-          <HexJumpLink
-            caseId={caseId}
-            evidenceId={evidenceId}
-            offset={objectView?.file_offset ?? 0}
-          />
+      {evidenceId && caseId && (!embedded || objectView?.file_offset != null) ? (
+        <p style={{ margin: 0, display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
+          {!embedded ? (
+            <HexJumpLink caseId={caseId} evidenceId={evidenceId} origin="Inspetor PDF" keep={hexKeep} />
+          ) : null}
+          {objectView?.file_offset != null ? (
+            <HexJumpLink
+              caseId={caseId}
+              evidenceId={evidenceId}
+              offset={objectView.file_offset}
+              length={objectView.stored_length ?? 1}
+              origin="Inspetor PDF"
+              keep={{ ...hexKeep, obj: objectView.num != null ? `${objectView.num}-${objectView.gen ?? 0}` : null }}
+            >
+              {objectView.num != null ? `Ver nos bytes do objeto ${objectView.num} ${objectView.gen ?? 0}` : "Ver nos bytes"}
+            </HexJumpLink>
+          ) : null}
         </p>
-      )}
+      ) : null}
     </div>
   );
 

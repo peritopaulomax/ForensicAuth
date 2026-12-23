@@ -6,6 +6,9 @@ export interface JpegMarkerDump {
   display_name?: string;
   code_hex?: string;
   offset?: number;
+  /** Bytes do marcador no arquivo, do primeiro 0xFF ao fim do segmento. Resultados antigos não trazem. */
+  byte_length?: number;
+  segment_length?: number | null;
   identifier?: string;
   has_thumbnail?: boolean;
   thumbnail?: JpegThumbnailDump;

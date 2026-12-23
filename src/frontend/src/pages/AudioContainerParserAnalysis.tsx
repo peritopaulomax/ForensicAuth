@@ -9,6 +9,7 @@ import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { scrollableListStyle } from "@/styles/listHeights";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import HexJumpLink from "@/components/hex/HexJumpLink";
+import { rangeSpan } from "@/components/hex/hexNav";
 
 type ParserTechnique = "mp3_parser" | "opus_parser";
 
@@ -113,6 +114,8 @@ export default function AudioContainerParserAnalysis({
   if (!caseId) return null;
 
   const processLabel = technique === "mp3_parser" ? "Analisar MP3" : "Analisar Opus";
+  const originLabel = technique === "mp3_parser" ? "Parser MP3" : "Parser Opus";
+  const keep = { evidence: evidenceId, source: selectionSource === "derivative" ? "derivative" : null };
 
   const parametersPanel = (
     <>
@@ -129,9 +132,9 @@ export default function AudioContainerParserAnalysis({
         progressLabel={progressLabel}
         label={processLabel}
       />
-      {evidenceId && caseId && (
+      {evidenceId && caseId && !embedded && (
         <p style={{ margin: "0.6rem 0 0" }}>
-          <HexJumpLink caseId={caseId} evidenceId={evidenceId} />
+          <HexJumpLink caseId={caseId} evidenceId={evidenceId} origin={originLabel} keep={keep} />
         </p>
       )}
     </>
@@ -160,11 +163,27 @@ export default function AudioContainerParserAnalysis({
             Achados estruturados
           </p>
           <ul style={{ margin: 0, paddingLeft: "1.1rem", fontSize: "0.85rem", color: "#334155" }}>
-            {findingsV2.map((item, index) => (
-              <li key={`${String(item.code)}-${index}`} style={{ marginBottom: "0.35rem" }}>
-                [{String(item.severity ?? "")}] {String(item.code ?? "")}: {String(item.message ?? "")}
-              </li>
-            ))}
+            {findingsV2.map((item, index) => {
+              const span = rangeSpan(item.ranges);
+              return (
+                <li key={`${String(item.code)}-${index}`} style={{ marginBottom: "0.35rem" }} data-finding={String(item.code ?? "")}>
+                  [{String(item.severity ?? "")}] {String(item.code ?? "")}: {String(item.message ?? "")}
+                  {span && evidenceId ? (
+                    <>
+                      {" "}
+                      <HexJumpLink
+                        caseId={caseId}
+                        evidenceId={evidenceId}
+                        offset={span.offset}
+                        length={span.length}
+                        origin={originLabel}
+                        keep={keep}
+                      />
+                    </>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
