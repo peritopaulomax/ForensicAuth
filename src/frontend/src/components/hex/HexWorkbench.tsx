@@ -38,6 +38,8 @@ interface Props {
   evidences: { id: string; name: string }[];
   backHref: string;
   onEvidence: (id: string) => void;
+  /** Trecho pedido na URL; sem ele a seleção inicial fica no byte 0. */
+  initial?: { offset: number; length: number } | null;
 }
 
 type Phase = "loading" | "preparing" | "ready" | "failed";
@@ -85,7 +87,7 @@ function hexPattern(text: string): string {
   return (s.match(/../g) || []).join(" ");
 }
 
-export default function HexWorkbench({ evidenceId, evidences, backHref, onEvidence }: Props) {
+export default function HexWorkbench({ evidenceId, evidences, backHref, onEvidence, initial }: Props) {
   const [reload, setReload] = useState(0);
   const [phase, setPhase] = useState<Phase>("loading");
   const [info, setInfo] = useState<HexInfo | null>(null);
@@ -301,6 +303,20 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
     [size, scrollTo, tree, overlay, applyNode, resolveAt],
   );
 
+  const initialKey = initial ? `${evidenceId}:${initial.offset}:${initial.length}` : null;
+  const appliedInitial = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ready || !initial || !initialKey || appliedInitial.current === initialKey) return;
+    appliedInitial.current = initialKey;
+    if (initial.offset >= size) {
+      say(`Offset ${N(initial.offset)} fica além do fim do arquivo (${N(size)} bytes).`);
+      return;
+    }
+    const end = Math.min(size, initial.offset + Math.max(1, initial.length)) - 1;
+    select(initial.offset, end, { scroll: false });
+    scrollTo(initial.offset, true);
+  }, [ready, initial, initialKey, size, select, scrollTo, say]);
+
   const pick = useCallback(
     (target: HexNode) => {
       if (!target.ranges.length) return;
@@ -339,6 +355,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
   useEffect(() => {
     if (!ready || !tree || !info || opened.current === `${evidenceId}:${reload}`) return;
     opened.current = `${evidenceId}:${reload}`;
+    if (initial && initial.offset < info.file_size) return;
     if (info.summary && "pre_skip" in info.summary && info.summary.pre_skip != null) {
       const handle = search(evidenceId, { mode: "field", pattern: "Pre-skip" });
       handle.promise
@@ -349,7 +366,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
         })
         .catch(() => select(0, 0));
     } else select(0, 0);
-  }, [ready, tree, info, evidenceId, reload, pickById, select]);
+  }, [ready, tree, info, evidenceId, reload, pickById, select, initial]);
 
   const jumpHistory = useCallback(
     (delta: number) => {
