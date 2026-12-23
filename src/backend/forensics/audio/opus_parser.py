@@ -111,19 +111,27 @@ class OpusTOCByte:
             return "CELT-only"
     
     def get_bandwidth(self) -> str:
-        """Retorna a bandwidth"""
+        """Retorna a bandwidth conforme RFC 6716, tabela de configuracoes."""
         config = self.config
-        if config < 12:
-            return "Narrowband (8 kHz)" if config < 2 else \
-                   "Wideband (16 kHz)" if config < 12 else "Unknown"
-        elif config < 14:
+        if 0 <= config <= 3:
             return "Narrowband (8 kHz)"
-        elif config < 16:
+        if 4 <= config <= 7:
+            return "Mediumband (12 kHz)"
+        if 8 <= config <= 11:
             return "Wideband (16 kHz)"
-        elif config < 20:
+        if 12 <= config <= 13:
             return "Super-wideband (24 kHz)"
-        else:
+        if 14 <= config <= 15:
             return "Fullband (48 kHz)"
+        if 16 <= config <= 19:
+            return "Narrowband (8 kHz)"
+        if 20 <= config <= 23:
+            return "Wideband (16 kHz)"
+        if 24 <= config <= 27:
+            return "Super-wideband (24 kHz)"
+        if 28 <= config <= 31:
+            return "Fullband (48 kHz)"
+        return "Unknown"
     
     def get_frame_count(self) -> str:
         """Retorna descrição do número de frames"""
@@ -213,7 +221,8 @@ class OggOpusAnalyzer:
         try:
             version = struct.unpack('B', f.read(1))[0]
             header_type = struct.unpack('B', f.read(1))[0]
-            granule_position = struct.unpack('<Q', f.read(8))[0]
+            granule_raw = struct.unpack('<Q', f.read(8))[0]
+            granule_position = -1 if granule_raw == 0xFFFFFFFFFFFFFFFF else granule_raw
             serial_number = struct.unpack('<I', f.read(4))[0]
             page_sequence = struct.unpack('<I', f.read(4))[0]
             checksum = struct.unpack('<I', f.read(4))[0]
@@ -478,12 +487,14 @@ class OggOpusAnalyzer:
                     f"Página {i}: page_sequence esperado {i}, encontrado {page.page_sequence} (PÁGINAS FALTANDO?)"
                 )
         
-        # 3. Verificar granule_position crescente
+        # 3. Verificar granule_position crescente; -1 = nenhum pacote termina na pagina
         prev_granule = -1
         for i, page in enumerate(self.pages):
-            if page.granule_position < prev_granule and page.granule_position != 0:
+            if page.granule_position == -1:
+                continue
+            if prev_granule != -1 and page.granule_position < prev_granule:
                 self.errors.append(
-                    f"Página {i}: granule_position DECRESCENTE ({prev_granule} -> {page.granule_position}) 🚨"
+                    f"Página {i}: granule_position DECRESCENTE ({prev_granule} -> {page.granule_position})"
                 )
             prev_granule = page.granule_position
         
@@ -537,15 +548,10 @@ class OggOpusAnalyzer:
                 )
                 
                 self.toc_analysis.append(toc)
-                
-                # Análise: verificar se TOC muda ao longo do arquivo
+
+                # Mudanca de TOC e estatistica, nao alerta: o encoder pode alternar modos.
                 if i == 2:  # Primeira página de áudio
                     self.first_toc = toc_byte
-                elif toc_byte != self.first_toc:
-                    self.warnings.append(
-                        f"Página {i}: TOC byte muda de 0x{self.first_toc:02X} "
-                        f"para 0x{toc_byte:02X} (modo/bandwidth diferente)"
-                    )
     
     
     def calculate_duration(self) -> Optional[float]:
@@ -674,7 +680,6 @@ class OggOpusAnalyzer:
         lines.append("═" * 80)
         lines.append("RELATÓRIO - ANÁLISE DE ARQUIVO OGG/OPUS")
         lines.append("═" * 80)
-        lines.append(f"Data da análise: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         lines.append("")
         
         # Informações do arquivo
@@ -847,22 +852,27 @@ class OggOpusAnalyzer:
         lines.append("[CONCLUSÃO]")
         lines.append("═" * 80)
         
-        if self.errors:
-            lines.append("⚠ O arquivo apresenta INCONSISTÊNCIAS ESTRUTURAIS.")
-            lines.append("  Possíveis causas:")
-            lines.append("  - Arquivo corrompido")
-            lines.append("  - Manipulação/edição")
-            lines.append("  - Concatenação mal feita")
-            lines.append("  - Encoder não conforme com RFC 7845")
+        scanned = 0
+        if self.pages:
+            last = self.pages[-1]
+            scanned = last.offset + last.total_size
+        complete = scanned == self.filesize and bool(self.pages)
+        if not complete:
+            pct = (100.0 * scanned / self.filesize) if self.filesize else 0.0
+            lines.append(
+                f"Análise parcial: {pct:.1f}% do arquivo examinado. Não é possível concluir sobre o restante."
+            )
+        elif self.errors:
+            lines.append("O arquivo apresenta fatos estruturais que exigem revisão.")
+            lines.append("Possíveis causas legítimas ou não: corrupção, edição, concatenação, encoder atípico.")
         elif self.warnings:
-            lines.append("⚠ O arquivo está estruturalmente válido, mas apresenta algumas anomalias.")
-            lines.append("  Recomenda-se análise complementar.")
+            lines.append("Há avisos estruturais. Isso não conclui edição prévia.")
         else:
-            lines.append("✓ O arquivo está estruturalmente conforme com RFC 7845.")
-            lines.append("  Nenhuma inconsistência detectada na estrutura.")
-            lines.append("")
-            lines.append("NOTA: Estrutura válida NÃO garante ausência de edição prévia.")
-            lines.append("      Recomenda-se análise espectral e temporal complementar.")
+            lines.append(
+                "Todos os bytes foram examinados. Nenhuma das verificações listadas encontrou inconsistência. "
+                "Isso não exclui edição prévia."
+            )
+            lines.append("CRC das páginas ainda não conferido nesta versão emergencial.")
         
         lines.append("")
         lines.append("═" * 80)

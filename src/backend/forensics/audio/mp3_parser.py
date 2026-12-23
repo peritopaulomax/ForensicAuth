@@ -633,9 +633,7 @@ class MP3Analyzer:
         lines.append("RELATÓRIO DE ANÁLISE FORENSE - ARQUIVO MP3")
         lines.append("=" * 80)
         lines.append(f"Arquivo: {os.path.basename(self.filepath)}")
-        lines.append(f"Caminho: {self.filepath}")
         lines.append(f"Tamanho: {self.filesize:,} bytes ({self.filesize/1024/1024:.2f} MB)")
-        lines.append(f"Data da Análise: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         lines.append("")
         
         # ID3v2
@@ -703,7 +701,7 @@ class MP3Analyzer:
             bitrates.sort()
             
             if len(bitrates) > 1:
-                lines.append(f"  *** ALERTA: VBR detectado")
+                lines.append("  Bitrate         : variável (informativo; não é indício de edição por si)")
                 lines.append(f"      Bitrates encontrados: {bitrates} kbps")
             else:
                 lines.append(f"  Bitrate         : {bitrates[0]} kbps (CBR)")
@@ -742,11 +740,19 @@ class MP3Analyzer:
             if len(samplerates) > 1:
                 lines.append(f"  *** ALERTA: Múltiplas taxas de amostragem: {samplerates} Hz")
             
-            if len(channels) > 1:
-                lines.append(f"  *** ALERTA: Mudanças no modo de canal: {channels}")
-            
-            if len(versions) == 1 and len(samplerates) == 1 and len(channels) == 1 and len(bitrates) == 1:
-                lines.append("  ✓ Arquivo consistente - sem mudanças detectadas")
+            channel_counts = set(1 if f.channel == "Mono" else 2 for f in self.frames)
+            if len(channel_counts) > 1:
+                lines.append(f"  Mudança no número de canais: {sorted(channel_counts)}")
+
+            read_all = self.audio_end >= self.filesize or (
+                self.id3v1 is not None and self.audio_end >= self.filesize - 128
+            )
+            if not read_all:
+                pct = (100.0 * self.audio_end / self.filesize) if self.filesize else 0.0
+                lines.append(
+                    f"  Análise parcial: {pct:.1f}% do arquivo examinado "
+                    f"(primeiros {len(self.frames)} quadros). Não é possível concluir sobre o restante."
+                )
             
             lines.append("")
         
@@ -777,7 +783,7 @@ class MP3Analyzer:
         if self.vbr_header and self.vbr_header.get('is_vbr'):
             encoding_type = "VBR (Variable Bitrate)"
         elif len(bitrates) > 1:
-            encoding_type = "VBR sem header (suspeito)"
+            encoding_type = "Bitrate variável sem cabeçalho Xing/VBRI (informativo)"
         else:
             encoding_type = "CBR (Constant Bitrate)"
         
@@ -799,23 +805,29 @@ class MP3Analyzer:
         versions = set(f.version for f in self.frames) if self.frames else set()
         samplerates = set(f.samplerate for f in self.frames) if self.frames else set()
         
-        if len(bitrates) > 1 and not self.vbr_header:
-            alerts.append("VBR sem header - pode indicar concatenação ou encoder atípico")
-        
         if len(versions) > 1 or len(samplerates) > 1:
-            alerts.append("Inconsistências nos parâmetros - possível edição/concatenação")
-        
-        if not self.id3v2 and not self.id3v1:
-            alerts.append("Nenhuma tag de metadados encontrada")
-        
-        if alerts:
+            alerts.append("Mudança de versão MPEG ou taxa de amostragem no trecho lido")
+
+        read_all = self.audio_end >= self.filesize or (
+            self.id3v1 is not None and self.audio_end >= self.filesize - 128
+        )
+        if not read_all:
+            pct = (100.0 * max(self.audio_end, 0) / self.filesize) if self.filesize else 0.0
             lines.append("")
-            lines.append("ALERTAS:")
+            lines.append(
+                f"Análise parcial: {pct:.1f}% do arquivo examinado. Não é possível concluir sobre o restante."
+            )
+        elif alerts:
+            lines.append("")
+            lines.append("FATOS:")
             for i, alert in enumerate(alerts, 1):
                 lines.append(f"  {i}. {alert}")
         else:
             lines.append("")
-            lines.append("Nenhum alerta de inconsistência detectado.")
+            lines.append(
+                "Todos os bytes foram examinados. Nenhuma das verificações listadas encontrou inconsistência. "
+                "Isso não exclui edição prévia."
+            )
         
         lines.append("")
         lines.append("=" * 80)

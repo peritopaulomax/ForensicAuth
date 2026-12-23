@@ -65,8 +65,8 @@ def _mp3_findings(analyzer: Any) -> list[str]:
     versions = {f.version for f in analyzer.frames} if analyzer.frames else set()
     samplerates = {f.samplerate for f in analyzer.frames} if analyzer.frames else set()
 
-    if len(bitrates) > 1 and not analyzer.vbr_header:
-        findings.append("Múltiplos bitrates sem header VBR (Xing/VBRI) — possível concatenação")
+    if len(bitrates) > 1:
+        findings.append("Bitrate variável observado (informativo)")
     if len(versions) > 1:
         findings.append(f"Múltiplas versões MPEG no mesmo arquivo: {sorted(versions)}")
     if len(samplerates) > 1:
