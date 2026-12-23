@@ -1,151 +1,661 @@
-"""Leitor Ogg/Opus com faixas por página e pacote."""
+"""Leitor Ogg/Opus: páginas, cabeçalhos, pacotes, lacunas e repetições.
+
+A varredura e a ressincronização são as do parser da spec 16
+(`OggOpusAnalyzer`). Aqui só se monta a árvore exibida no painel.
+"""
 
 from __future__ import annotations
 
+import hashlib
 import struct
 
-from forensics.audio.opus_parser import ogg_crc
+from forensics.audio.opus_parser import OggOpusAnalyzer, opus_packet_samples
 from forensics.binary_map.builder import MapBuilder
+from forensics.binary_map.fmt import clock, dec, hex_upper, num
 from forensics.binary_map.source import ByteSource
+
+SPEC_PAGE = "RFC 3533, seção 6"
+SPEC_PACKET = "RFC 3533, seção 5"
+SPEC_HEAD = "RFC 7845, seção 5.1"
+SPEC_TAGS = "RFC 7845, seção 5.2"
+SPEC_TOC = "RFC 6716, seção 3.1"
+
+BANDWIDTHS = ("Narrowband", "Mediumband", "Wideband", "Super-wideband", "Fullband")
+REPEAT_MIN_RUN = 4
+REPEAT_MIN_BYTES = 4
+REPEAT_MAX_POSITIONS = 64
+
+
+def toc_info(byte: int) -> dict:
+    config = byte >> 3
+    if config < 12:
+        mode, band, ms = "SILK", config >> 2, (10, 20, 40, 60)[config & 3]
+    elif config < 16:
+        mode, band, ms = "Híbrido", 3 + ((config - 12) >> 1), (10, 20)[config & 1]
+    else:
+        mode, band, ms = "CELT", (0, 2, 3, 4)[(config - 16) >> 2], (2.5, 5, 10, 20)[config & 3]
+    return {
+        "config": config,
+        "mode": mode,
+        "bandwidth": BANDWIDTHS[band],
+        "frame_ms": ms,
+        "stereo": (byte >> 2) & 1,
+        "code": byte & 3,
+    }
+
+
+class _Logical:
+    """Pacote lógico espalhado em trechos do arquivo."""
+
+    def __init__(self, src: ByteSource, ranges: list[list[int]]):
+        self.ranges = ranges
+        self.size = sum(length for _, length in ranges)
+        self._src = src
+        self._cache: bytes | None = None
+
+    def data(self) -> bytes:
+        if self._cache is None:
+            self._cache = b"".join(self._src.read(off, length) for off, length in self.ranges)
+        return self._cache
+
+    def span(self, start: int, length: int) -> list[list[int]]:
+        out: list[list[int]] = []
+        pos = 0
+        end = start + length
+        for off, size in self.ranges:
+            lo = max(start, pos)
+            hi = min(end, pos + size)
+            if hi > lo:
+                out.append([off + lo - pos, hi - lo])
+            pos += size
+            if pos >= end:
+                break
+        return out
 
 
 def read_ogg_opus(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "ogg", "Ogg/Opus", "container", [[0, src.size]], status="opaque", spec_ref="RFC 3533", paint=False)
-    offset = 0
-    page_index = 0
-    pending: list[list[int]] = []
-    pending_start_page = None
-    packets_for_time: list[tuple[int, float]] = []
-    granule_base = 0
-    while offset < src.size:
-        head = src.read(offset, 27)
-        if len(head) < 27 or head[:4] != b"OggS":
-            builder.coverage.paint(offset, src.size - offset, "unknown")
-            builder.finding(
-                "GEN_TRAILING" if page_index else "GEN_UNKNOWN",
-                "high",
-                f"{src.size - offset} bytes não formam página Ogg a partir de {offset}",
-                [[offset, src.size - offset]],
-                causes=["dados anexados", "arquivo truncado", "outro formato"],
-            )
-            break
-        nseg = head[26]
-        segtab = src.read(offset + 27, nseg)
-        if len(segtab) < nseg:
-            builder.coverage.paint(offset, src.size - offset, "invalid")
-            builder.finding("GEN_SIZE", "high", "Tabela de segmentos Ogg truncada", [[offset, src.size - offset]])
-            break
-        body_len = sum(segtab)
-        page_size = 27 + nseg + body_len
-        if offset + page_size > src.size:
-            builder.coverage.paint(offset, src.size - offset, "invalid")
-            builder.finding("GEN_SIZE", "high", "Página Ogg declara tamanho maior que o arquivo", [[offset, src.size - offset]])
-            break
-        page = src.read(offset, page_size)
-        stored_crc = struct.unpack_from("<I", page, 22)[0]
-        check = bytearray(page)
-        check[22:26] = b"\x00\x00\x00\x00"
-        computed = ogg_crc(bytes(check))
-        granule = struct.unpack_from("<Q", page, 6)[0]
-        serial = struct.unpack_from("<I", page, 14)[0]
-        seq = struct.unpack_from("<I", page, 18)[0]
-        status = "field" if stored_crc == computed else "invalid"
-        page_id = builder.add(
-            root,
-            f"page_{page_index}",
-            f"Página {page_index}",
-            "ogg_page",
-            [[offset, page_size]],
-            value=seq,
-            display=f"sequência {seq}, serial {serial}",
-            status=status,
-            spec_ref="RFC 3533 §6",
-            paint=False,
-        )
-        builder.add(page_id, "capture", "Captura", "bytes", [[offset, 4]], value="OggS", spec_ref="RFC 3533")
-        builder.add(page_id, "crc", "CRC", "u32le", [[offset + 22, 4]], value=stored_crc, status=status, spec_ref="RFC 3533")
-        builder.add(page_id, "segments", "Segmentos", "bytes", [[offset + 27, nseg]], value=nseg, spec_ref="RFC 3533")
-        if stored_crc != computed:
-            builder.finding("GEN_CHECKSUM", "high", f"CRC da página {page_index} não confere", [[offset + 22, 4]])
-        body_off = offset + 27 + nseg
-        cursor = body_off
-        packet_index = 0
-        for seg in segtab:
-            if seg:
-                pending.append([cursor, seg])
-            cursor += seg
-            if seg < 255:
-                packet_ranges = pending or [[cursor, 0]]
-                _emit_packet(src, builder, page_id, packet_index, packet_ranges, page_index, pending_start_page)
-                if packet_ranges and packet_ranges[0][1]:
-                    packets_for_time.append((packet_ranges[0][0], 0.0))
-                pending = []
-                pending_start_page = None
-                packet_index += 1
-            elif pending_start_page is None:
-                pending_start_page = page_index
-        if granule != 0xFFFFFFFFFFFFFFFF and granule >= granule_base:
-            seconds = granule / 48000.0
-            builder.mark_time(offset, seconds, "página Ogg; granule em amostras de 48 kHz")
-            granule_base = granule
-        # corpo ainda não pintado pelos pacotes fica opaco
-        builder.coverage.paint(body_off, body_len, "opaque")
-        offset += page_size
-        page_index += 1
-    if pending:
-        builder.finding("GEN_SIZE", "medium", "Pacote Ogg termina sem fechar o último segmento", pending)
-
-
-def _emit_packet(src, builder, page_id, packet_index, ranges, page_index, start_page) -> None:
-    raw = b"".join(src.read(off, length) for off, length in ranges if length)
-    label = f"Pacote {packet_index}"
-    if start_page is not None and start_page != page_index:
-        label += f" (páginas {start_page}–{page_index})"
-    pkt_id = builder.add(
-        page_id,
-        f"packet_{packet_index}",
-        label,
-        "ogg_packet",
-        ranges,
+    analyzer = OggOpusAnalyzer(str(src.path))
+    analyzer.parse_all_pages()
+    root = builder.add(
+        None,
+        "arquivo",
+        "Arquivo",
+        "container",
+        [[0, src.size]],
+        display=f"{num(src.size)} bytes",
         status="opaque",
-        spec_ref="RFC 3533 §3",
+        category="page",
+        spec_ref="RFC 3533",
         paint=False,
     )
-    if raw.startswith(b"OpusHead") and len(raw) >= 19:
-        head_id = builder.add(pkt_id, "opus_head", "OpusHead", "struct", ranges, spec_ref="RFC 7845 §5.1", paint=False)
-        base = ranges[0][0]
-        # Campos só são contíguos quando o pacote não atravessa páginas.
-        if len(ranges) == 1:
-            builder.add(head_id, "magic", "Assinatura", "bytes", [[base, 8]], value="OpusHead", spec_ref="RFC 7845 §5.1")
-            builder.add(head_id, "version", "Versão", "u8", [[base + 8, 1]], value=raw[8], spec_ref="RFC 7845 §5.1")
-            builder.add(head_id, "channels", "Canais", "u8", [[base + 9, 1]], value=raw[9], spec_ref="RFC 7845 §5.1")
-            pre = struct.unpack_from("<H", raw, 10)[0]
-            builder.add(
-                head_id,
-                "pre_skip",
-                "Pre-skip",
-                "u16le",
-                [[base + 10, 2]],
-                value=pre,
-                display=f"{pre} amostras",
-                spec_ref="RFC 7845 §5.1",
+    state = {
+        "time": 0.0,
+        "pending": [],
+        "audio": [],
+        "head": None,
+        "vendor": None,
+        "header_packets": 0,
+    }
+    gaps = [region for region in analyzer.regions if region["status"] != "recognized"]
+    events: list[tuple[int, str, object]] = [(page.offset, "page", page) for page in analyzer.pages]
+    events += [(gap["start"], "gap", gap) for gap in gaps]
+    events.sort(key=lambda item: item[0])
+    page_nodes: dict[int, int] = {}
+    prev_seq: int | None = None
+    prev_serial: int | None = None
+    for _, kind, item in events:
+        if kind == "gap":
+            _emit_gap(builder, root, item, has_pages=bool(analyzer.pages))
+            continue
+        page = item
+        page_id = _emit_page(src, builder, root, page, state)
+        page_nodes[page.offset] = page_id
+        if prev_seq is not None and page.serial_number == prev_serial and page.page_sequence != prev_seq + 1:
+            builder.finding(
+                "OGG_SEQ",
+                "high",
+                f"Numeração salta de {prev_seq} para {page.page_sequence}",
+                [[page.offset + 18, 4]],
+                causes=["página perdida", "junção de arquivos"],
+                node_id=page_id,
+                data={"anterior": prev_seq, "atual": page.page_sequence},
             )
-            rate = struct.unpack_from("<I", raw, 12)[0]
-            builder.add(head_id, "input_sample_rate", "Taxa de entrada", "u32le", [[base + 12, 4]], value=rate, spec_ref="RFC 7845 §5.1")
-    elif raw.startswith(b"OpusTags"):
-        builder.add(pkt_id, "opus_tags", "OpusTags", "struct", ranges, spec_ref="RFC 7845 §5.2", paint=False)
-    elif raw:
-        toc = raw[0]
-        builder.add(
-            pkt_id,
-            "toc",
-            "TOC",
-            "u8",
-            ranges[:1],
-            value=toc,
-            display=f"config {(toc >> 3) & 0x1F}, estéreo {(toc >> 2) & 1}, quadros {toc & 0x03}",
-            bits={"offset": 0, "length": 8},
-            spec_ref="RFC 6716 §3.1",
-            paint=False,
+        prev_seq = page.page_sequence
+        prev_serial = page.serial_number
+    if state["pending"]:
+        builder.finding(
+            "OGG_TRUNCATED",
+            "medium",
+            "Pacote termina sem fechar o último segmento",
+            state["pending"],
+            causes=["arquivo truncado", "gravação interrompida"],
         )
-        builder.coverage.paint(ranges[0][0], ranges[0][1], "opaque")
+    _structure_findings(analyzer, builder, page_nodes)
+    _repeat_findings(builder, state["audio"])
+    head = state["head"] or {}
+    granule_duration = None
+    last = next((p.granule_position for p in reversed(analyzer.pages) if p.granule_position not in (0, -1)), None)
+    if last is not None:
+        granule_duration = round(max(0, last - (head.get("pre_skip") or 0)) / 48000.0, 6)
+    builder.summary = {
+        "duration_granule_s": granule_duration,
+        "format_label": "Ogg/Opus",
+        "pages": len(analyzer.pages),
+        "audio_units": len(state["audio"]),
+        "unit_label": "pacotes de áudio",
+        "duration_s": round(state["time"], 6),
+        "vendor": state["vendor"],
+        "channels": head.get("channels"),
+        "input_rate": head.get("rate"),
+        "pre_skip": head.get("pre_skip"),
+        "crc_errors": sum(1 for page in analyzer.pages if not page.crc_ok),
+        "repeats": sum(1 for item in builder.findings if item["code"] == "OPUS_REPEAT"),
+    }
+
+
+def _emit_gap(builder: MapBuilder, root: int, gap: dict, *, has_pages: bool) -> None:
+    start, length = gap["start"], gap["length"]
+    kind = gap["kind"]
+    if kind == "truncated":
+        node = builder.add(
+            root,
+            "pagina_incompleta",
+            "Página incompleta",
+            "bytes",
+            [[start, length]],
+            display=f"{num(length)} bytes",
+            status="invalid",
+            category="invalid",
+            help="Começa como página Ogg, mas o arquivo termina antes do fim declarado.",
+        )
+        builder.finding(
+            "OGG_TRUNCATED",
+            "medium",
+            f"Página incompleta: {num(length)} bytes até o fim do arquivo",
+            [[start, length]],
+            causes=["arquivo truncado", "gravação interrompida"],
+            node_id=node,
+        )
+        return
+    trailing = kind == "trailing"
+    leading = not has_pages or start == 0
+    if trailing:
+        label, code = "Bytes após a última página", "OGG_TRAILING"
+        message = f"{num(length)} bytes não reconhecidos após a última página Ogg"
+        causes = ["dados anexados", "cópia de setor", "formato proprietário"]
+    elif leading:
+        label, code = "Bytes antes da primeira página", "OGG_GAP"
+        message = f"{num(length)} bytes não reconhecidos antes da primeira página Ogg"
+        causes = ["cabeçalho de outro formato", "cópia de setor", "inserção"]
+    else:
+        label, code = "Lacuna entre páginas", "OGG_GAP"
+        message = f"{num(length)} bytes não reconhecidos entre duas páginas"
+        causes = ["falha de gravação", "perda na transferência", "inserção"]
+    node = builder.add(
+        root,
+        "lacuna" if not trailing else "bytes_finais",
+        label,
+        "bytes",
+        [[start, length]],
+        display=f"{num(length)} bytes",
+        status="unknown",
+        category="unknown",
+        help="Nenhuma estrutura do formato explica estes bytes.",
+    )
+    builder.finding(code, "high", message, [[start, length]], causes=causes, node_id=node)
+
+
+def _emit_page(src: ByteSource, builder: MapBuilder, root: int, page, state: dict) -> int:
+    off = page.offset
+    nseg = len(page.segments)
+    size = page.total_size
+    page_id = builder.add(
+        root,
+        f"pagina_{page.page_sequence}",
+        f"Página {page.page_sequence}",
+        "ogg_page",
+        [[off, size]],
+        value=page.page_sequence,
+        status="opaque",
+        category="page",
+        spec_ref=SPEC_PAGE,
+        paint=False,
+    )
+    head_id = builder.add(
+        page_id,
+        "cabecalho",
+        "Cabeçalho da página",
+        "struct",
+        [[off, 27 + nseg]],
+        category="page",
+        spec_ref=SPEC_PAGE,
+        paint=False,
+    )
+
+    def field(name, label, rel, length, value, display, help_text, category="page", **extra):
+        return builder.add(
+            head_id,
+            name,
+            label,
+            extra.pop("type_name", "u8"),
+            [[off + rel, length]],
+            value=value,
+            display=display,
+            category=category,
+            spec_ref=SPEC_PAGE,
+            help=help_text,
+            **extra,
+        )
+
+    field("captura", "Captura", 0, 4, "OggS", "OggS", "Marca que inicia toda página Ogg.", type_name="bytes")
+    field("versao", "Versão", 4, 1, page.version, str(page.version), "Sempre 0 na norma.")
+    flags = [
+        text
+        for bit, text in ((1, "continuação"), (2, "início do fluxo"), (4, "fim do fluxo"))
+        if page.header_type & bit
+    ]
+    field("tipo", "Tipo", 5, 1, page.header_type, ", ".join(flags) or "normal", "Indica início, fim ou continuação do fluxo.")
+    granule = page.granule_position
+    granule_text = str(granule) + (f" ({clock(granule / 48000)})" if granule > 0 else "")
+    field(
+        "granule",
+        "Granule",
+        6,
+        8,
+        granule,
+        granule_text,
+        "Total de amostras de 48 kHz até o fim desta página.",
+        type_name="i64le",
+    )
+    field(
+        "serial",
+        "Serial",
+        14,
+        4,
+        page.serial_number,
+        "0x" + hex_upper(page.serial_number),
+        "Identifica o fluxo lógico.",
+        type_name="u32le",
+    )
+    field("sequencia", "Sequência", 18, 4, page.page_sequence, str(page.page_sequence), "Número da página no fluxo.", type_name="u32le")
+    if page.crc_ok:
+        crc_id = field(
+            "crc",
+            "CRC",
+            22,
+            4,
+            page.checksum,
+            f"0x{hex_upper(page.checksum)} confere",
+            "Calculado igual ao gravado. CRC correto não prova autenticidade.",
+            category="crc",
+            type_name="u32le",
+        )
+    else:
+        crc_id = field(
+            "crc",
+            "CRC",
+            22,
+            4,
+            page.checksum,
+            f"0x{hex_upper(page.checksum)} não confere",
+            f"Calculado: 0x{hex_upper(page.crc_computed)}. Algum byte desta página mudou depois da gravação do CRC.",
+            category="invalid",
+            status="invalid",
+            type_name="u32le",
+        )
+        builder.finding(
+            "OGG_CRC",
+            "high",
+            f"CRC da página {page.page_sequence} não confere: gravado 0x{hex_upper(page.checksum)}, "
+            f"calculado 0x{hex_upper(page.crc_computed)}",
+            [[off + 22, 4]],
+            causes=["erro de cópia", "mídia defeituosa", "edição de byte"],
+            node_id=crc_id,
+            data={
+                "pagina": page.page_sequence,
+                "gravado": "0x" + hex_upper(page.checksum),
+                "calculado": "0x" + hex_upper(page.crc_computed),
+            },
+        )
+    field("segmentos", "Segmentos", 26, 1, nseg, str(nseg), "Quantidade de entradas na tabela a seguir.")
+    if nseg:
+        field(
+            "tabela_segmentos",
+            "Tabela de segmentos",
+            27,
+            nseg,
+            nseg,
+            f"{nseg} tamanhos",
+            "Tamanhos que, somados, delimitam cada pacote.",
+            category="segment",
+            type_name="bytes",
+        )
+    body = off + 27 + nseg
+    body_len = size - 27 - nseg
+    builder.coverage.paint(body, body_len, "opaque")
+    cursor = body
+    packets = 0
+    pending: list[list[int]] = state["pending"]
+    for seg in page.segments:
+        if seg:
+            if pending and pending[-1][0] + pending[-1][1] == cursor:
+                pending[-1][1] += seg
+            else:
+                pending.append([cursor, seg])
+        cursor += seg
+        if seg < 255:
+            ranges = pending
+            state["pending"] = pending = []
+            if ranges:
+                _emit_packet(src, builder, page_id, ranges, state)
+                packets += 1
+    builder.update(
+        page_id,
+        display=("nenhum pacote" if packets == 0 else "1 pacote" if packets == 1 else f"{packets} pacotes"),
+    )
+    return page_id
+
+
+def _emit_packet(src: ByteSource, builder: MapBuilder, page_id: int, ranges: list[list[int]], state: dict) -> None:
+    pkt = _Logical(src, ranges)
+    if pkt.size >= 8:
+        magic = src.read(ranges[0][0], min(8, ranges[0][1]))
+        if len(magic) < 8:
+            magic = pkt.data()[:8]
+    else:
+        magic = pkt.data()[:8]
+    if magic == b"OpusHead" and state["header_packets"] == 0:
+        state["header_packets"] += 1
+        _emit_head(builder, page_id, pkt, state)
+        return
+    if magic == b"OpusTags" and state["header_packets"] == 1:
+        state["header_packets"] += 1
+        _emit_tags(builder, page_id, pkt, state)
+        return
+    raw = pkt.data()
+    toc = toc_info(raw[0])
+    samples = opus_packet_samples(raw)
+    duration = samples / 48000.0
+    index = len(state["audio"])
+    start = state["time"]
+    category = "payload"
+    pkt_id = builder.add(
+        page_id,
+        f"pacote_{index}",
+        f"Pacote {index}",
+        "ogg_packet",
+        ranges,
+        value=index,
+        display=f"{clock(start)} · {toc['mode']}",
+        status="opaque",
+        category=category,
+        spec_ref=SPEC_PACKET,
+        paint=False,
+        time=start,
+        duration=duration,
+    )
+    ms = dec(toc["frame_ms"], 1)
+    builder.add(
+        pkt_id,
+        "toc",
+        "TOC",
+        "u8",
+        pkt.span(0, 1),
+        value=raw[0],
+        display=f"{toc['mode']}, {toc['bandwidth']}, {ms} ms",
+        category="codec",
+        spec_ref=SPEC_TOC,
+        help="Primeiro byte do pacote. Diz modo, largura de banda, duração, canais e quantidade de quadros.",
+        bits={
+            "offset": 0,
+            "length": 8,
+            "groups": [
+                {"bits": 5, "label": f"configuração {toc['config']}", "value": toc["config"]},
+                {"bits": 1, "label": "estéreo" if toc["stereo"] else "mono", "value": toc["stereo"]},
+                {"bits": 2, "label": f"quadros {toc['code']}", "value": toc["code"]},
+            ],
+        },
+        time=start,
+        duration=duration,
+    )
+    if pkt.size > 1:
+        for off, length in pkt.span(1, pkt.size - 1):
+            builder.add(
+                pkt_id,
+                "audio",
+                "Áudio comprimido",
+                "bytes",
+                [[off, length]],
+                display=f"{num(length)} bytes",
+                status="opaque",
+                category="payload",
+                help="Conteúdo conhecido, não decodificado aqui.",
+            )
+    state["audio"].append(
+        {
+            "index": index,
+            "offset": ranges[0][0],
+            "end": ranges[-1][0] + ranges[-1][1],
+            "size": pkt.size,
+            "time": start,
+            "duration": duration,
+            "node_id": pkt_id,
+            "key": hashlib.blake2b(raw, digest_size=16).digest(),
+        }
+    )
+    builder.add_unit(ranges[0][0], pkt.size, start, duration, pkt_id, "pacote")
+    state["time"] = start + duration
+    pkt._cache = None
+
+
+def _emit_head(builder: MapBuilder, page_id: int, pkt: _Logical, state: dict) -> None:
+    raw = pkt.data()
+    head_id = builder.add(
+        page_id,
+        "opus_head",
+        "OpusHead",
+        "struct",
+        pkt.ranges,
+        category="header",
+        spec_ref=SPEC_HEAD,
+        paint=False,
+    )
+
+    def field(name, label, rel, length, value, display, help_text, type_name="u8"):
+        if rel + length > len(raw):
+            return
+        builder.add(
+            head_id,
+            name,
+            label,
+            type_name,
+            pkt.span(rel, length),
+            value=value,
+            display=display,
+            category="header",
+            spec_ref=SPEC_HEAD,
+            help=help_text,
+        )
+
+    if len(raw) < 19:
+        builder.finding(
+            "OPUS_HEAD_SHORT",
+            "high",
+            f"OpusHead com {len(raw)} bytes; a norma exige ao menos 19",
+            pkt.ranges,
+            node_id=head_id,
+        )
+    field("assinatura", "Assinatura", 0, 8, "OpusHead", "OpusHead", "Identifica o cabeçalho Opus.", "bytes")
+    if len(raw) >= 19:
+        pre = struct.unpack_from("<H", raw, 10)[0]
+        rate = struct.unpack_from("<I", raw, 12)[0]
+        gain = struct.unpack_from("<h", raw, 16)[0]
+        field("version", "Versão", 8, 1, raw[8], str(raw[8]), "Versão do cabeçalho; a norma define 1.")
+        field("channels", "Canais", 9, 1, raw[9], str(raw[9]), "1 é mono, 2 é estéreo.")
+        field(
+            "pre_skip",
+            "Pre-skip",
+            10,
+            2,
+            pre,
+            f"{pre} amostras ({dec(pre / 48, 2)} ms)",
+            "Amostras de 48 kHz descartadas no início da reprodução.",
+            "u16le",
+        )
+        field("input_sample_rate", "Taxa de entrada", 12, 4, rate, f"{num(rate)} Hz", "Taxa do áudio original. É informativa.", "u32le")
+        field("output_gain", "Ganho", 16, 2, gain, f"{dec(gain / 256, 2)} dB", "Ponto fixo 8.8.", "i16le")
+        field("mapping", "Mapeamento", 18, 1, raw[18], str(raw[18]), "Família de mapeamento de canais.")
+        if len(raw) > 19:
+            for off, length in pkt.span(19, len(raw) - 19):
+                builder.add(
+                    head_id,
+                    "tabela_canais",
+                    "Tabela de canais",
+                    "bytes",
+                    [[off, length]],
+                    display=f"{length} bytes",
+                    category="header",
+                    spec_ref=SPEC_HEAD,
+                    help="Mapeamento de canais para famílias diferentes de 0.",
+                )
+        state["head"] = {"channels": raw[9], "rate": rate, "pre_skip": pre}
+
+
+def _emit_tags(builder: MapBuilder, page_id: int, pkt: _Logical, state: dict) -> None:
+    raw = pkt.data()
+    tags_id = builder.add(
+        page_id,
+        "opus_tags",
+        "OpusTags",
+        "struct",
+        pkt.ranges,
+        category="metadata",
+        spec_ref=SPEC_TAGS,
+        paint=False,
+    )
+
+    def field(name, label, rel, length, value, display, help_text="", type_name="u32le"):
+        builder.add(
+            tags_id,
+            name,
+            label,
+            type_name,
+            pkt.span(rel, length),
+            value=value,
+            display=display,
+            category="metadata",
+            spec_ref=SPEC_TAGS,
+            help=help_text,
+        )
+
+    field("assinatura", "Assinatura", 0, 8, "OpusTags", "OpusTags", "Identifica o bloco de comentários.", "bytes")
+    pos = 8
+    if pos + 4 > len(raw):
+        return
+    vlen = struct.unpack_from("<I", raw, pos)[0]
+    field("vendor_length", "Tamanho do vendor", pos, 4, vlen, str(vlen))
+    pos += 4
+    if pos + vlen > len(raw):
+        builder.finding("OPUS_TAGS_SHORT", "medium", "Vendor do OpusTags ultrapassa o pacote", pkt.span(pos - 4, 4), node_id=tags_id)
+        return
+    vendor = raw[pos:pos + vlen].decode("utf-8", errors="replace")
+    state["vendor"] = vendor
+    field(
+        "vendor",
+        "Vendor",
+        pos,
+        vlen,
+        vendor,
+        vendor,
+        "Biblioteca que codificou o arquivo. Pode ser alterado por qualquer programa.",
+        "string",
+    )
+    pos += vlen
+    if pos + 4 > len(raw):
+        return
+    count = struct.unpack_from("<I", raw, pos)[0]
+    field("comment_count", "Quantidade de comentários", pos, 4, count, str(count))
+    pos += 4
+    for i in range(min(count, 10000)):
+        if pos + 4 > len(raw):
+            break
+        clen = struct.unpack_from("<I", raw, pos)[0]
+        field(f"comment_length_{i + 1}", f"Tamanho do comentário {i + 1}", pos, 4, clen, str(clen))
+        pos += 4
+        if pos + clen > len(raw):
+            builder.finding("OPUS_TAGS_SHORT", "medium", f"Comentário {i + 1} ultrapassa o pacote", pkt.span(pos - 4, 4), node_id=tags_id)
+            return
+        text = raw[pos:pos + clen].decode("utf-8", errors="replace")
+        field(f"comment_{i + 1}", f"Comentário {i + 1}", pos, clen, text, text, "Metadado em texto livre.", "string")
+        pos += clen
+    if pos < len(raw):
+        rest = len(raw) - pos
+        field("preenchimento", "Preenchimento", pos, rest, rest, f"{rest} bytes", "Bytes após os comentários.", "bytes")
+
+
+def _structure_findings(analyzer: OggOpusAnalyzer, builder: MapBuilder, page_nodes: dict[int, int]) -> None:
+    """Serial, granule e fim de fluxo, pela validação da spec 16."""
+    analyzer.findings_v2 = []
+    analyzer.validate_structure()
+    for item in analyzer.findings_v2:
+        if item["code"] == "OGG_SEQ" or item["severity"] == "info":
+            continue
+        ranges = item.get("ranges") or []
+        node_id = page_nodes.get(ranges[0][0]) if ranges else None
+        builder.finding(
+            item["code"],
+            item["severity"],
+            item["message"],
+            ranges,
+            causes=item.get("possible_causes") or [],
+            node_id=node_id,
+        )
+
+
+def _repeat_findings(builder: MapBuilder, audio: list[dict]) -> None:
+    """Pacotes seguidos idênticos byte a byte. Silêncio (até 3 bytes) fica de fora."""
+    positions: dict[bytes, list[int]] = {}
+    for item in audio:
+        if item["size"] >= REPEAT_MIN_BYTES:
+            bucket = positions.setdefault(item["key"], [])
+            if len(bucket) < REPEAT_MAX_POSITIONS:
+                bucket.append(item["index"])
+    seen: set[tuple[int, int]] = set()
+    total = len(audio)
+    for item in audio:
+        i = item["index"]
+        if item["size"] < REPEAT_MIN_BYTES:
+            continue
+        for j in positions.get(item["key"], []):
+            if j <= i or (i, j) in seen:
+                continue
+            run = 0
+            while j + run < total and i + run < j and audio[i + run]["key"] == audio[j + run]["key"]:
+                seen.add((i + run, j + run))
+                run += 1
+            if run < REPEAT_MIN_RUN:
+                continue
+            first, first_end = audio[i], audio[i + run - 1]
+            second, second_end = audio[j], audio[j + run - 1]
+            span = first_end["time"] + first_end["duration"] - first["time"]
+            builder.finding(
+                "OPUS_REPEAT",
+                "high",
+                f"{run} pacotes seguidos são idênticos em {clock(first['time'])} e {clock(second['time'])}",
+                [
+                    [second["offset"], second_end["end"] - second["offset"]],
+                    [first["offset"], first_end["end"] - first["offset"]],
+                ],
+                causes=["cópia de trecho sem recodificação", "conteúdo digital repetido. Silêncio já foi excluído"],
+                node_id=second["node_id"],
+                data={
+                    "pacotes": run,
+                    "primeiro_offset": first["offset"],
+                    "segundo_offset": second["offset"],
+                    "primeiro_fim": first_end["end"],
+                    "segundo_fim": second_end["end"],
+                    "tempos_s": [round(first["time"], 6), round(second["time"], 6)],
+                    "duracao_s": round(span, 6),
+                    "filtro": "silêncio e pacotes de até 3 bytes excluídos; mínimo de 4 em sequência",
+                },
+            )

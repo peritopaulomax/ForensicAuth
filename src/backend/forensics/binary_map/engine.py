@@ -11,6 +11,25 @@ from forensics.binary_map.index_store import index_path, write_index
 from forensics.binary_map.readers.dispatch import read_structure
 from forensics.binary_map.source import ByteSource
 
+FLAG_LIMIT = 1000
+
+
+def _covered(findings: list[dict], start: int, length: int) -> bool:
+    end = start + length
+    pieces = []
+    for item in findings:
+        for off, size in item["ranges"]:
+            lo, hi = max(start, off), min(end, off + size)
+            if hi > lo:
+                pieces.append((lo, hi))
+    pieces.sort()
+    cursor = start
+    for lo, hi in pieces:
+        if lo > cursor:
+            return False
+        cursor = max(cursor, hi)
+    return cursor >= end
+
 
 def build_map(path: str | Path, filename: str = "") -> dict:
     with ByteSource(path) as src:
@@ -24,8 +43,14 @@ def build_map(path: str | Path, filename: str = "") -> dict:
                 [[start, length]],
             )
         regions = builder.coverage.finalize()
+        explained = list(builder.findings)
+        generic = 0
         for region in regions:
-            if region["status"] == "unknown" and region["length"] > 0:
+            if region["length"] <= 0 or region["status"] not in ("unknown", "unreferenced"):
+                continue
+            if _covered(explained, region["start"], region["length"]):
+                continue
+            if region["status"] == "unknown":
                 builder.finding(
                     "GEN_UNKNOWN",
                     "low",
@@ -33,7 +58,7 @@ def build_map(path: str | Path, filename: str = "") -> dict:
                     [[region["start"], region["length"]]],
                     causes=["formato não coberto", "dados anexados", "preenchimento não previsto"],
                 )
-            if region["status"] == "unreferenced":
+            else:
                 builder.finding(
                     "GEN_UNREFERENCED",
                     "medium",
@@ -41,9 +66,13 @@ def build_map(path: str | Path, filename: str = "") -> dict:
                     [[region["start"], region["length"]]],
                     causes=["entrada ausente na tabela", "resto de conteúdo removido"],
                 )
+            if generic < FLAG_LIMIT:
+                builder.flag_nodes_covering(region["start"], min(region["length"], 1))
+            generic += 1
+        builder.findings.sort(key=lambda item: item["anchor"])
         reader_bytes = Path(__file__).read_bytes()
         payload = {
-            "schema_version": 1,
+            "schema_version": 2,
             "evidence_sha256": digest,
             "file_size": src.size,
             "format": info["format"],
@@ -60,6 +89,8 @@ def build_map(path: str | Path, filename: str = "") -> dict:
             "findings": builder.findings,
             "series": builder.series,
             "time_marks": builder.time_marks,
+            "units": builder.units,
+            "summary": builder.summary,
             "mtime": src.mtime(),
         }
         return payload

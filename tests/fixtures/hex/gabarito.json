@@ -1,0 +1,10 @@
+{
+  "gravacao_integra.opus": {"sha256": "b07bbf8255196a25bca07ef610475caca165b380f6600a4db7847f43d1974a66", "tamanho": 29144, "paginas": 17, "pacotes_audio": 701, "nao_identificado": 0, "achados": []},
+  "gravacao_alterada.opus": {"sha256": "e37f6a9bd3eae2fc3295893a7375af327028b2865c1ca68fddc365945b15ef3c", "tamanho": 31790, "paginas": 18, "pacotes_audio": 751, "nao_identificado": 616,
+    "achados": [
+      {"codigo": "OGG_CRC", "pagina": 7, "offset": 10713, "tamanho": 4, "gravado": "0x5AF93FF1", "calculado": "0x9F1C46E4"},
+      {"codigo": "OPUS_REPEAT", "pacotes": 50, "primeiro_offset": 6575, "segundo_offset": 16905, "tempos_s": [3.0, 8.0]},
+      {"codigo": "OGG_GAP", "offset": 22943, "tamanho": 16},
+      {"codigo": "OGG_TRAILING", "offset": 31190, "tamanho": 600}]},
+  "pre_skip": {"offset": 38, "tamanho": 2, "valor": 312}
+}

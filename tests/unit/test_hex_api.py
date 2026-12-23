@@ -6,12 +6,30 @@ import io
 import uuid
 from pathlib import Path
 
+import pytest
+
 from models.case import Case
 from models.evidence import Evidence
 from models.user import User
 from services.evidence_service import EvidenceService
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "audio" / "a.opus"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_storage(tmp_path):
+    """Índices e uploads dos testes nunca vão para data/."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    saved = {key: getattr(settings, key) for key in ("RESULTS_DIR", "UPLOAD_DIR")}
+    for key in saved:
+        target = tmp_path / key.lower()
+        target.mkdir()
+        object.__setattr__(settings, key, str(target))
+    yield
+    for key, value in saved.items():
+        object.__setattr__(settings, key, value)
 
 
 def _upload(db, case, user, path: Path = FIXTURE) -> Evidence:

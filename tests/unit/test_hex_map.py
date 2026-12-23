@@ -53,7 +53,7 @@ def test_ogg_packet_split_across_pages_keeps_two_ranges():
     split = [
         node
         for node in payload["nodes"]
-        if node["type"] == "ogg_packet" and len(node["ranges"]) >= 2
+        if node["type"] in ("ogg_packet", "struct") and len(node["ranges"]) >= 2
     ]
     assert split, "o fixture cont.opus deve ter pacote em duas páginas"
     covered = sum(length for _, length in split[0]["ranges"])
@@ -71,7 +71,7 @@ def test_trailing_opus_is_unknown_not_silent():
     payload = build_map(FIXTURES / "lixo.opus", "lixo.opus")
     unknown = sum(r["length"] for r in payload["coverage"] if r["status"] == "unknown")
     assert unknown > 0
-    assert any(item["code"] in ("GEN_TRAILING", "GEN_UNKNOWN") for item in payload["findings"])
+    assert any(item["code"] == "OGG_TRAILING" for item in payload["findings"])
 
 
 def test_entropy_constant_is_zero_and_random_is_near_reference():
