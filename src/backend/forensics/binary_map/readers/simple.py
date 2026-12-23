@@ -1,4 +1,4 @@
-"""Leitores de PNG, TIFF, BMP, AAC, TS, JP2, JBIG2, PDF e ZIP."""
+"""Leitores de PNG, TIFF, BMP, AAC, TS, JP2, JBIG2 e ZIP."""
 
 from __future__ import annotations
 
@@ -194,50 +194,6 @@ def read_jbig2(src: ByteSource, builder: MapBuilder) -> None:
     if offset < src.size:
         builder.coverage.paint(offset, src.size - offset, "unknown")
         builder.finding("GEN_UNKNOWN", "low", "JBIG2 lido só na estrutura; o conteúdo não é decodificado", [[offset, src.size - offset]])
-
-
-def read_pdf(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "pdf", "PDF", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="ISO 32000")
-    data_head = src.read(0, min(src.size, 1024 * 1024))
-    # varredura por blocos para achar objetos e EOF, sem carregar arquivo grande inteiro
-    offset = 0
-    carry = b""
-    objects = []
-    eof_at = None
-    while offset < src.size:
-        chunk = src.read(offset, 1024 * 1024)
-        buf = carry + chunk
-        base = offset - len(carry)
-        start = 0
-        while True:
-            pos = buf.find(b" obj", start)
-            if pos < 0:
-                break
-            # recua até o início da linha
-            line = buf.rfind(b"\n", 0, pos)
-            obj_at = base + (0 if line < 0 else line + 1)
-            objects.append(obj_at)
-            start = pos + 4
-        eof = buf.rfind(b"%%EOF")
-        if eof >= 0:
-            eof_at = base + eof
-        carry = buf[-8:]
-        offset += len(chunk)
-    del data_head
-    for i, obj_at in enumerate(objects[:5000]):
-        builder.add(root, f"obj_{i}", f"Objeto em {obj_at}", "pdf_object", [[obj_at, 1]], status="field", spec_ref="ISO 32000", paint=False)
-        builder.coverage.paint(obj_at, 1, "field")
-    if eof_at is not None:
-        builder.add(root, "eof", "%%EOF", "marker", [[eof_at, 5]], spec_ref="ISO 32000")
-        end = eof_at + 5
-        if end < src.size and src.read(end, min(2, src.size - end)).strip() == b"":
-            # espaço após EOF comum; só marca se houver byte não branco
-            tail = src.read(end, src.size - end)
-            if tail.strip(b"\r\n \t"):
-                builder.coverage.paint(end, src.size - end, "unknown")
-                builder.finding("GEN_TRAILING", "medium", "Dados após %%EOF", [[end, src.size - end]])
-    if not objects:
-        builder.finding("GEN_UNKNOWN", "medium", "Nenhum objeto PDF localizado na varredura", [[0, src.size]])
 
 
 def read_zip(src: ByteSource, builder: MapBuilder) -> None:

@@ -55,15 +55,15 @@ interface Props {
 }
 
 /** Formatos com cor por tipo de valor e botões de abrir e fechar tudo. */
-const DOCUMENT_FORMATS = new Set(["xml", "json"]);
-/** Destes, os que abrem já expandidos. */
+const DOCUMENT_FORMATS = new Set(["xml", "json", "pdf"]);
+/** Destes, os que abrem já expandidos. No PDF interessa primeiro a sequência de objetos. */
 const OPEN_EXPANDED = new Set(["xml", "json"]);
 const OPEN_ROWS = 300;
 const EXPAND_ROWS = 3000;
 
 type Phase = "loading" | "preparing" | "ready" | "failed";
 
-const FORMAT_NAMES: Record<string, string> = { ogg_opus: "Ogg/Opus", mp3: "MP3", isobmff: "MP4", jpeg: "JPEG", xml: "XML", json: "JSON" };
+const FORMAT_NAMES: Record<string, string> = { ogg_opus: "Ogg/Opus", mp3: "MP3", isobmff: "MP4", jpeg: "JPEG", xml: "XML", json: "JSON", pdf: "PDF" };
 
 interface Hit {
   offset: number;

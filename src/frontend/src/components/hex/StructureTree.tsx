@@ -11,7 +11,7 @@ interface Props {
   ready: boolean;
   selectedId: number | null;
   preparing: React.ReactNode;
-  /** XML e JSON: valores coloridos por tipo e botões de abrir e fechar tudo. */
+  /** XML, JSON e PDF: valores coloridos por tipo e botões de abrir e fechar tudo. */
   document?: boolean;
   onExpandAll?: () => void;
   onPick: (node: HexNode) => void;

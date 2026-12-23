@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from forensics.binary_map.builder import MapBuilder
 from forensics.binary_map.identify import identify
-from forensics.binary_map.readers import isobmff, jpeg, mp3, nal, ogg_opus, simple, textual
+from forensics.binary_map.readers import isobmff, jpeg, mp3, nal, ogg_opus, pdf, simple, textual
 from forensics.binary_map.source import ByteSource
 
 
@@ -46,7 +46,7 @@ def read_structure(src: ByteSource, filename: str = "") -> tuple[MapBuilder, dic
     elif fmt == "jbig2":
         simple.read_jbig2(src, builder)
     elif fmt == "pdf":
-        simple.read_pdf(src, builder)
+        pdf.read_pdf(src, builder)
     elif fmt == "zip":
         simple.read_zip(src, builder)
     elif fmt == "xml":
