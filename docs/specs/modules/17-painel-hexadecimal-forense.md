@@ -306,6 +306,7 @@ Prefixo `/api/v1/hex-inspector`. Toda rota de evidência usa `get_accessible_evi
 | `POST /templates/{id}/submit` | Autor envia ao administrador |
 | `POST /templates/{id}/approve` | Administrador aprova |
 | `POST /templates/{id}/return` | Administrador devolve com motivo |
+| `DELETE /templates/{id}` | Autor exclui o não aprovado; administrador retira de uso o aprovado (`retired`) |
 | `POST /templates/{id}/validate` | Validação de sintaxe e limites |
 
 Integridade: se tamanho ou data de modificação mudarem depois da verificação, 409.
@@ -347,7 +348,7 @@ Qualquer outra chave, inclusive `process`, `io`, chamada de função, `import` o
 
 ### 9.3 Editor
 
-Texto, erro por linha, prévia nos primeiros megabytes, assistente "criar campo a partir da seleção", importar e exportar `.ksy`.
+Texto, erro por linha, prévia nos primeiros megabytes, exemplo inicial comentado, importar e exportar `.ksy`.
 
 ### 9.4 Ciclo
 
