@@ -25,6 +25,9 @@ describe("forensicStatusView", () => {
     );
     expect(view.tone).toBe("warning");
     expect(view.title).toBe("Chave de origem ausente");
+    // Sem a chave nao se afirma nem se descarta alteracao, e a causa nao e atribuida ao pacote.
+    expect(view.detail).toContain("não é possível confirmar nem descartar");
+    expect(view.detail).not.toMatch(/não indica adultera|pacote VCP não trouxe/i);
   });
 
   it("origem nao confirmada usa o texto pedido", () => {

@@ -160,7 +160,7 @@ export function forensicStatusView(report: ForensicIntegrityReport): {
         status,
         tone: "warning",
         title: "Chave de origem ausente",
-        detail: `${missing} elo(s) importado(s) não podem ser conferidos: o pacote VCP não trouxe a chave da instância de origem. Não indica adulteração; o administrador pode informar o VCP original`,
+        detail: `a assinatura de ${missing} elo(s) importado(s) não pode ser conferida: esta instalação não tem a chave pública da instância de origem. Sem ela, não é possível confirmar nem descartar alteração nesses elos. O administrador pode recuperar a chave informando o VCP original`,
       };
     default:
       return {

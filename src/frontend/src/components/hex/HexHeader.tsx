@@ -51,7 +51,11 @@ export function coverageText(cov: CoverageSummary, info?: Pick<HexInfo, "partial
     const examined = examinedText({ ...info, file_size: info.file_size || size });
     return `Leitura parcial${examined ? ` · ${examined}` : ""}`;
   }
-  if (!unknown && !unref && !invalid) return "Tudo identificado";
+  if (!unknown && !unref && !invalid) {
+    // Conteúdo opaco (mídia comprimida) tem lugar conhecido, mas não foi interpretado.
+    const opaque = cov.bytes.opaque || 0;
+    return opaque ? `Estrutura identificada · ${pct(opaque, size)} de conteúdo não detalhado` : "Tudo identificado";
+  }
   const parts = [];
   if (unknown) parts.push(`${pct(unknown, size)} não identificado`);
   if (unref) parts.push(`${pct(unref, size)} sem referência`);

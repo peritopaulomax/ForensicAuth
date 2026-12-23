@@ -47,6 +47,7 @@ Definidas em `src/App.tsx` (paths aproximados):
 | `/cases/:caseId/analysis/image-group/:groupId` | Grupo de imagem |
 | `/cases/:caseId/analysis/media-group/:groupId` | Grupo de áudio/vídeo/PDF |
 | `/cases/:caseId/analysis/imdl/:methodId` | Método do hub IMDL |
+| `/cases/:caseId/analysis/hex_inspector` | Painel hexadecimal, em tela cheia (`?evidence=`, `offset=`, `length=`) |
 | `/users` | Admin |
 
 ## Technique registry (fluxo UI → API)
@@ -80,6 +81,33 @@ Nas abas Áudio / Vídeo / PDF do caso, os cards vêm de `config/mediaAnalysisGr
 Áudio forense (espectrograma, ENF, LTAS, níveis, DC) é **um card** `audio-forense` que abre o hub `__audio_hub__` (`AudioForensicsHub`). Aliases legados `audio-espectral` / `audio-niveis` redirecionam para esse grupo. Deep-links das técnicas `audio_*` forçam grupo/aba no hub (`caseAnalysisNav`), sem página plana no registry. O espectrograma lê a grade STFT em binário (`/analysis/{job}/result/spectrogram-display.bin`) e desenha a janela visível em canvas, com forma de onda, player e seleção de trecho; o JSON `/spectrogram-display` permanece para compatibilidade. Na ampliação, a tela interpola bilinearmente os bins vizinhos; na visão geral, o max-pool preserva picos. A interpolação é só visual e não altera a grade STFT. A seleção no espectrograma cobre tempo e frequência; o canvas pode ser redimensionado arrastando a borda inferior ou direita. A paleta padrão é Magma, com piso −120 dB e teto 0 dB. O visualizador alterna espectrograma principal com oscilograma principal; transporte, zoom, seleção e loop usam ícones típicos de player, com rótulo acessível e atalhos no estilo Ocenaudio/Audition. Ao repetir Play no fim do trecho, o cursor volta ao ponto em que a reprodução começou. Com loop ligado, concluir uma nova seleção reinicia a reprodução em loop a partir do início dessa região. No oscilograma, o zoom deixa de usar só barras min/max: o traço permanece visível e, com ampliação suficiente, cada amostra aparece como ponto. Os botões e atalhos de zoom centram a janela no meio da seleção ativa ou, sem seleção, no cursor de reprodução; a rodinha do mouse amplia no ponto sob o ponteiro.
 
 Casos `storage_mode=peritus`: na execução de técnicas, a UI lista “Arquivos Peritus importados” e materializa Evidence sob demanda a partir do workspace.
+
+## Painel hexadecimal
+
+É um instrumento, não uma técnica: abre em tela cheia para qualquer evidência ou derivado, somente leitura. Spec: `docs/specs/modules/17-painel-hexadecimal-forense.md`; estado e pendências: `17-entrega-painel-hexadecimal.md`.
+
+**Como se abre**
+
+- Botão **Abrir no hexadecimal** em cada evidência e derivado, e junto da evidência selecionada nas técnicas.
+- **Ver nos bytes** em achado ou campo com posição (parsers Opus e MP3, ISO BMFF, JPEG e Inspetor PDF), já com o trecho selecionado.
+- Use sempre `HexJumpLink` (`components/hex/HexJumpLink.tsx`) ou `useOpenInHex` (`components/hex/hexNav.ts`). Eles guardam a tela de origem para o botão Voltar; um `<a href>` comum perde esse retorno.
+
+**Componentes** (`src/frontend/src/components/hex/`)
+
+| Arquivo | Papel |
+|---|---|
+| `HexWorkbench` | Disposição, seleção única e atalhos |
+| `HexHeader`, `HexToolbar`, `HexFileChooser` | Arquivo e situação da leitura; navegação, busca, cor e template; troca de arquivo |
+| `StructureTree`, `HexGrid`, `HexMinimap`, `FieldInspector` | Árvore, bytes, mapa do arquivo e valor do campo |
+| `HexDock`, `dock/AnalysisTabs`, `dock/TemplateTab` | Achados, linha do tempo, entropia, histograma, repetições, comparação, marcações, busca, quadro de prova e templates |
+| `hexApi.ts`, `hexData.ts` | Chamadas a `/hex-inspector` e cache de bytes em blocos |
+
+**Regras**
+
+- Uma seleção governa árvore, bytes, inspetor, mapa e abas. Selecionar um byte não recarrega estrutura nem achados.
+- O topo nunca conclui além do que foi lido: "Leitura parcial" com o ponto examinado, "Estrutura identificada" com o percentual não detalhado, ou "Tudo identificado" só quando todo byte foi interpretado (`coverageText`).
+- Template não aprovado mostra faixa na tela e marca no quadro de prova. O autor usa o próprio rascunho; o administrador aprova ou devolve.
+- A primeira abertura de um arquivo cria um índice em `RESULTS_DIR/hex-index`. Ele é descartável; marcações e templates ficam no banco.
 
 ## Exclusão destrutiva (evidências, referências, derivados)
 
@@ -125,8 +153,8 @@ Em specs que mockam a API, registre um catch-all `**/api/v1/**` **antes** das ro
 - Registry dessincronizado → página 404 ou técnica “sumida”.  
 - Produção sem proxy Vite: nginx deve encaminhar `/api` à API.
 - Em produção o nginx do frontend termina TLS (443) e redireciona HTTP→HTTPS; workers remotos não passam por esse nginx.
-- `index.html` usa Google Fonts; um ambiente air-gapped precisa servir fontes
-  localmente ou aceitar o fallback tipográfico.
+- As fontes (DM Sans e JetBrains Mono) vêm dos pacotes `@fontsource`; a interface
+  não busca fontes na internet.
 - `services/analysis.ts` ainda contém uma chamada legada a `/analysis/jobs`,
   rota que não representa o contrato principal atual.
 

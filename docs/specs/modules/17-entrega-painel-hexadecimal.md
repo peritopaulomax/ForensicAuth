@@ -3,10 +3,60 @@
 - **Branch:** `spec-17-painel-hexadecimal`
 - **Base:** `spec-16-correcao-parsers-conteineres` em `982d29f`
 - **Data:** 23/12/2026
-- **Merge, push e deploy:** não feitos
-- **Publicação:** não feita
+- **Checkout principal:** atualizado em 23/12/2026, no mesmo branch, até `38a9384`
+- **Push e publicação:** não feitos
 
-Esta nota registra o que foi executado. Trabalho sem o teste correspondente permanece pendente. Nenhum leitor é declarado validado em campo.
+Trabalho sem o teste correspondente permanece pendente. **Nenhum leitor é declarado validado em campo.**
+
+## Situação atual
+
+A primeira entrega foi revista no mesmo dia. Esta seção vale mais que o registro da primeira entrega, mantido abaixo como histórico.
+
+### O que mudou desde a primeira entrega
+
+| Tema | Antes | Agora | Teste |
+|---|---|---|---|
+| MP4 | Ignorava `stsc`: MP4 normal com 92,8% sem referência e 299 achados falsos | Intervalos por `stsc`, `stsz` e `stco`/`co64` | `test_mp4_legit_has_no_unreferenced`, `test_tu_hex_011_sample_outside_table_is_unreferenced` |
+| MP3 | Só MPEG-1 Layer III; parava na primeira lacuna | Usa o parser da spec 16 | `test_spec16_mp3_golden_on_panel`, `test_mp3_mpeg2_frames_are_identified`, `test_mp3_gap_does_not_hide_the_rest` |
+| Opus | Parava na primeira lacuna | Usa o parser da spec 16, com ressincronização | `test_spec16_opus_golden_on_panel`, `test_gabarito_opus` |
+| JPEG | Blocos sem conteúdo | Segmentos em campos com valor | `test_jpeg_segments_have_valued_fields` |
+| Repetição de pacotes | Não ligada aos leitores | Cópia é achado alto; sinal periódico é informativo | `test_hex_patterns.py` |
+| Cobertura | "Cobertura 100%" mesmo com bytes não identificados | Percentual por situação; leitura parcial e conteúdo não detalhado declarados | `test_coverage_summary_reports_every_status`, `hexCoverage.test.ts` |
+| Busca longa | Parava em 5 s | Continua em job, com progresso e cancelamento | `test_search_continues_as_job_after_immediate_window`, `test_long_operation_becomes_job_with_progress_and_cancel` |
+| Comparação | Só bytes | Também por estrutura, alinhada (decisão D10) | `test_compare_structure_by_field` |
+| Templates | Caixa de texto; resultado não aparecia na tela | Campo criado pela seleção, valor lido na hora, árvore e bytes coloridos | `test_hex_ksy.py`, `templateModel.test.ts`, `templateReveal.test.ts` |
+| Versão do leitor | Fixa | `READER_BUNDLE_VERSION` 2.1.0; teste exige versão nova quando o resultado muda | `test_reader_result_change_requires_version_bump` |
+| Acesso | Aba dentro das técnicas | Botão em cada evidência e derivado, "Ver nos bytes" nos achados, volta à origem | `hexNav.test.tsx`, `hexFiles.test.ts`, `test_derivative_gets_same_acl_and_hash_check_as_original` |
+| Testes | Gravavam em `data/results` | Diretório temporário, com guarda que falha se `data/` mudar | commit `823e1bb` |
+
+Decisões e limites: `docs/developer/DECISOES-2026-12-23.md`, D9 a D11.
+
+### Arquivo de 5 GB
+
+A medição da primeira entrega usou um arquivo **zerado** e **não vale** como desempenho. Na conferência da demonstração, com um MP4 de 5.003.400.008 bytes já indexado:
+
+| Operação | Medido na tela |
+|---|---|
+| Mostrar os primeiros bytes | 0,6 s |
+| Ir ao fim do arquivo | 0,1 s |
+| Leitura de estrutura | parcial: varredura NAL limitada aos primeiros 8 MB da carga |
+
+Tempo de indexação, estatística e blocos idênticos em 5 GB, disco frio e envio HTTP de 5 GB: **sem medição registrada nesta nota**.
+
+### Continua pendente
+
+1. Seção 10.1 de cada leitor: 3 amostras reais por formato, confronto com outra ferramenta e mutações.
+2. Spec 16, seção 12.4 (gravações reais, sobretudo WhatsApp) e TU-PAR-012.
+3. TU-HEX-005 para bits HEVC, e TU-HEX-015, que depende do compilador Kaitai.
+4. TI-HEX-002: explorar e salvar derivado, medidos na custódia.
+5. Medições de 5 GB listadas acima.
+6. Avaliação com peritos.
+
+---
+
+# Registro da primeira entrega (histórico, substituído)
+
+O que segue descreve o estado até `760f0b5`. Números de cobertura, medição de 5 GB, requisitos e pendências desta parte **não** representam a versão atual.
 
 ## Commits
 
