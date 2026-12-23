@@ -48,7 +48,16 @@ class CaseRestoreService:
         self.custody = CustodyService(db)
 
     def restore_case(self, case_id: uuid.UUID, zip_path: Path, user: User) -> dict[str, Any]:
-        case = self.db.query(Case).filter(Case.id == case_id).first()
+        # Trava a linha ate o commit: duas restauracoes simultaneas nao escrevem
+        # arquivos nem acrescentam dois elos case_restored.
+        self.db.flush()
+        case = (
+            self.db.query(Case)
+            .filter(Case.id == case_id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
         if case is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caso nao encontrado")
         if case.deleted_at is None:

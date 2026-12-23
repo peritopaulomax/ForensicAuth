@@ -17,8 +17,8 @@ from app.db_migrations import (
     ensure_analysis_job_progress_columns,
     ensure_analysis_job_reproducibility_columns,
     ensure_case_custody_seal_columns,
-    ensure_case_custody_seal_values,
     ensure_case_soft_delete_columns,
+    ensure_custody_admin_tables,
     ensure_case_storage_mode_column,
     ensure_migrate_analista_to_perito,
     ensure_migrate_em_andamento_to_aberto,
@@ -31,6 +31,7 @@ from app.db_migrations import (
     ensure_evidence_soft_delete_columns,
     ensure_password_set_column,
     ensure_refresh_tokens_table,
+    seal_legacy_cases_once,
 )
 
 settings = get_settings()
@@ -61,6 +62,14 @@ def _run_alembic_upgrade() -> None:
         raise RuntimeError("Falha em migracoes Alembic") from exc
 
 
+def _log_custody_signing_key() -> None:
+    """Falha cedo se a chave local sumiu e o banco ja tem elos assinados."""
+    from services.custody_signing_service import CustodySigningService, format_fingerprint
+
+    signing = CustodySigningService()
+    logger.warning("Chave de custodia desta instalacao: %s", format_fingerprint(signing.fingerprint))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
@@ -78,6 +87,7 @@ async def lifespan(app: FastAPI):
     ensure_custody_job_fk_on_delete_set_null(engine)
     ensure_custody_chain_sequence_column(engine)
     ensure_custody_signing_columns(engine)
+    ensure_custody_admin_tables(engine)
     ensure_custody_immutability_guards(engine)
     ensure_custody_lifecycle_tables(engine)
     ensure_refresh_tokens_table(engine)
@@ -85,7 +95,9 @@ async def lifespan(app: FastAPI):
     ensure_analysis_job_reproducibility_columns(engine)
     ensure_case_storage_mode_column(engine)
     ensure_case_custody_seal_columns(engine)
-    ensure_case_custody_seal_values(engine)
+    # Uma unica vez por banco; depois, selo ausente com elos e falha da verificacao.
+    seal_legacy_cases_once(engine)
+    _log_custody_signing_key()
     ensure_migrate_analista_to_perito(engine)
     ensure_migrate_em_andamento_to_aberto(engine)
 

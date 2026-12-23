@@ -1,4 +1,9 @@
-"""Lightweight schema upgrades for existing databases (no Alembic revision yet)."""
+"""Lightweight schema upgrades for existing databases (no Alembic revision yet).
+
+Custodia: nada aqui reescreve elo. ``seal_legacy_cases_once`` roda uma vez por
+banco (marca em custody_migrations) e ``ensure_custody_immutability_guards`` alerta
+o administrador antes de reinstalar gatilho ausente.
+"""
 
 import logging
 
@@ -136,17 +141,149 @@ def ensure_custody_chain_sequence_column(engine: Engine) -> None:
     )
 
 
+GUARDS_MIGRATION = "custody_guards_v1"
+SEAL_LEGACY_MIGRATION = "seal_legacy_cases_v1"
+
+
+def ensure_custody_admin_tables(engine: Engine) -> None:
+    """custody_migrations e system_alerts (marcas unicas e alertas ao administrador)."""
+    from app.database import Base
+    import models.custody_admin  # noqa: F401
+
+    existing = set(inspect(engine).get_table_names())
+    missing = [t for t in ("custody_migrations", "system_alerts") if t not in existing]
+    if missing:
+        Base.metadata.create_all(bind=engine, tables=[Base.metadata.tables[t] for t in missing])
+
+
+def _migration_applied(conn, name: str) -> bool:
+    return (
+        conn.execute(text("SELECT 1 FROM custody_migrations WHERE name = :n"), {"n": name}).first()
+        is not None
+    )
+
+
+def _mark_migration(conn, name: str, report: dict) -> None:
+    from datetime import datetime, timezone
+    import json
+
+    conn.execute(
+        text("INSERT INTO custody_migrations (name, applied_at, report) VALUES (:n, :t, :r)"),
+        {
+            "n": name,
+            "t": datetime.now(timezone.utc).replace(tzinfo=None),
+            "r": json.dumps(report, default=str),
+        },
+    )
+
+
+def guards_marker_file(engine: Engine):
+    """Marca fora do banco: quem so tem acesso ao banco nao a apaga."""
+    import hashlib
+
+    from app.config import get_settings
+    from services.custody_signing_service import dev_signing_key_path
+
+    ident = engine.url.render_as_string(hide_password=True)
+    digest = hashlib.sha256(ident.encode("utf-8")).hexdigest()[:16]
+    return dev_signing_key_path(get_settings()).parent / f"custody_guards_{digest}.installed"
+
+
+def raise_system_alert(conn, kind: str, message: str, details: dict, severity: str = "critical") -> None:
+    import json
+    import uuid as _uuid
+    from datetime import datetime, timezone
+
+    conn.execute(
+        text(
+            "INSERT INTO system_alerts (id, kind, severity, message, details, created_at) "
+            "VALUES (:id, :kind, :sev, :msg, :det, :ts)"
+        ),
+        {
+            # Mesmo formato que o ORM grava: hex de 32 no SQLite, texto com hifens no PostgreSQL.
+            "id": _uuid.uuid4().hex if conn.dialect.name == "sqlite" else str(_uuid.uuid4()),
+            "kind": kind,
+            "sev": severity,
+            "msg": message,
+            "det": json.dumps(details, default=str),
+            "ts": datetime.now(timezone.utc).replace(tzinfo=None),
+        },
+    )
+
+
 def ensure_custody_immutability_guards(engine: Engine) -> None:
-    """Instala os gatilhos que negam UPDATE/DELETE/TRUNCATE em custody_records."""
-    from app.custody_guards import custody_guards_installed, install_custody_guards
+    """Instala os gatilhos que negam UPDATE/DELETE/TRUNCATE em custody_records.
+
+    Banco ja migrado (marca no banco ou no arquivo) sem gatilho: grava alerta
+    permanente ao administrador ANTES de reinstalar, porque a cadeia pode ter
+    sido alterada enquanto a barreira estava fora.
+    """
+    from datetime import datetime, timezone
+
+    from app.custody_guards import (
+        POSTGRES_GUARD_NAMES,
+        SQLITE_GUARD_NAMES,
+        custody_guards_installed,
+        install_custody_guards,
+    )
 
     if "custody_records" not in inspect(engine).get_table_names():
         return
+    ensure_custody_admin_tables(engine)
+    marker = guards_marker_file(engine)
+    with engine.begin() as conn:
+        installed = custody_guards_installed(conn)
+        in_db = _migration_applied(conn, GUARDS_MIGRATION)
+        if not installed and (in_db or marker.is_file()):
+            expected = SQLITE_GUARD_NAMES if conn.dialect.name == "sqlite" else POSTGRES_GUARD_NAMES
+            if conn.dialect.name == "postgresql":
+                present = list(
+                    conn.execute(
+                        text(
+                            "SELECT tgname FROM pg_trigger WHERE tgrelid = 'custody_records'::regclass "
+                            "AND NOT tgisinternal AND tgenabled <> 'D'"
+                        )
+                    ).scalars()
+                )
+            else:
+                present = list(
+                    conn.execute(
+                        text(
+                            "SELECT name FROM sqlite_master WHERE type = 'trigger' "
+                            "AND tbl_name = 'custody_records'"
+                        )
+                    ).scalars()
+                )
+            raise_system_alert(
+                conn,
+                "custody_guards_missing",
+                "Gatilhos de somente insercao da cadeia de custodia estavam ausentes ou desativados "
+                "neste banco ja migrado. Enquanto estiveram fora, elos podem ter sido alterados ou "
+                "removidos. Rode a auditoria de custodia e compare com o ultimo relatorio arquivado.",
+                {
+                    "expected": list(expected),
+                    "present": present,
+                    "marker_in_database": in_db,
+                    "marker_file": str(marker) if marker.is_file() else None,
+                    "detected_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+            logger.critical("Gatilhos de custodia ausentes em banco ja migrado: alerta gravado antes de reinstalar")
     with engine.begin() as conn:
         install_custody_guards(conn)
-    with engine.connect() as conn:
+    with engine.begin() as conn:
         if not custody_guards_installed(conn):
             raise RuntimeError("Barreira de custodia ausente apos instalacao")
+        if not _migration_applied(conn, GUARDS_MIGRATION):
+            _mark_migration(conn, GUARDS_MIGRATION, {"dialect": conn.dialect.name})
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        if not marker.is_file():
+            marker.write_text(
+                engine.url.render_as_string(hide_password=True) + "\n", encoding="utf-8"
+            )
+    except OSError as exc:
+        logger.warning("Nao foi possivel gravar a marca de gatilhos em %s: %s", marker, exc)
 
 
 def ensure_custody_signing_columns(engine: Engine) -> None:
@@ -274,41 +411,70 @@ def ensure_case_custody_seal_columns(engine: Engine) -> None:
         conn.commit()
 
 
-def ensure_case_custody_seal_values(engine: Engine) -> None:
-    """Sela casos sem selo cuja cadeia verifica; cadeia invalida nunca e selada."""
+def seal_legacy_cases_once(engine: Engine) -> dict:
+    """Migracao unica: sela casos antigos sem selo cujos hashes e assinaturas conferem.
+
+    Depois da marca ``seal_legacy_cases_v1`` nada mais cria selo no startup: caso
+    com elos e sem selo passa a ser falha da verificacao.
+    """
     from sqlalchemy.orm import sessionmaker
 
     from models.case import Case
+    from models.custody_record import CustodyRecord
+    from services.custody_keyring import keyring_for_case
     from services.custody_service import CustodyService
+
+    if "custody_records" not in inspect(engine).get_table_names():
+        return {"skipped": "sem custody_records"}
+    ensure_custody_admin_tables(engine)
+    with engine.connect() as conn:
+        if _migration_applied(conn, SEAL_LEGACY_MIGRATION):
+            return {"already_applied": True}
 
     Session = sessionmaker(bind=engine)
     db = Session()
+    report: dict = {"sealed": [], "not_sealed": [], "already_sealed": 0}
     try:
-        cases_without_seal = (
-            db.query(Case)
-            .filter(Case.custody_seal.is_(None))
-            .all()
-        )
         service = CustodyService(db)
-        for case in cases_without_seal:
+        for case in db.query(Case).order_by(Case.created_at.asc()).all():
+            if case.custody_seal:
+                report["already_sealed"] += 1
+                continue
+            n = db.query(CustodyRecord).filter(CustodyRecord.case_id == case.id).count()
+            if n == 0:
+                continue
             links = service.verify_chain_links(case.id)
+            signatures = keyring_for_case(db, case.id).summarize()
+            entry = {
+                "case_id": str(case.id),
+                "protocol_number": case.protocol_number,
+                "records": n,
+            }
             if not links["valid"]:
-                logger.error(
-                    "Caso %s sem selo e com cadeia invalida (%s): selo NAO criado",
-                    case.id,
-                    links.get("reason"),
+                report["not_sealed"].append({**entry, "reason": f"links:{links.get('reason')}"})
+                continue
+            if signatures["invalid"] or signatures["origin_key_missing"]:
+                report["not_sealed"].append(
+                    {
+                        **entry,
+                        "reason": "signatures",
+                        "invalid": len(signatures["invalid"]),
+                        "origin_key_missing": len(signatures["origin_key_missing"]),
+                    }
                 )
                 continue
-            sealed = service.update_case_custody_seal(case.id)
-            if sealed is not None:
-                logger.warning(
-                    "Selo de custodia criado no startup para o caso %s (%d elos)",
-                    case.id,
-                    links["records_checked"],
-                )
+            service.update_case_custody_seal(case.id)
+            report["sealed"].append(entry)
+        db.flush()
+        _mark_migration(db.connection(), SEAL_LEGACY_MIGRATION, report)
         db.commit()
     finally:
         db.close()
+    for item in report["not_sealed"]:
+        logger.error("Migracao de selo: caso %s NAO selado (%s)", item["case_id"], item["reason"])
+    for item in report["sealed"]:
+        logger.warning("Migracao de selo: caso %s selado uma unica vez (%d elos)", item["case_id"], item["records"])
+    return report
 
 
 def ensure_migrate_analista_to_perito(engine: Engine) -> None:

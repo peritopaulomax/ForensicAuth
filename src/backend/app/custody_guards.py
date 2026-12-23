@@ -67,10 +67,40 @@ def guard_statements(dialect_name: str) -> tuple[str, ...]:
     raise RuntimeError(f"Sem barreira de custodia para o dialeto {dialect_name!r}")
 
 
+def _marker_table_statements(dialect_name: str) -> tuple[str, ...]:
+    """custody_migrations tambem e somente insercao: apagar a marca silenciaria o alerta."""
+    if dialect_name == "sqlite":
+        return (
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_custody_migrations_no_update
+            BEFORE UPDATE ON custody_migrations
+            BEGIN SELECT RAISE(ABORT, '{GUARD_MESSAGE}'); END
+            """,
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_custody_migrations_no_delete
+            BEFORE DELETE ON custody_migrations
+            BEGIN SELECT RAISE(ABORT, '{GUARD_MESSAGE}'); END
+            """,
+        )
+    return (
+        "DROP TRIGGER IF EXISTS trg_custody_migrations_append_only ON custody_migrations",
+        """
+        CREATE TRIGGER trg_custody_migrations_append_only
+        BEFORE UPDATE OR DELETE ON custody_migrations
+        FOR EACH ROW EXECUTE FUNCTION custody_records_append_only()
+        """,
+    )
+
+
 def install_custody_guards(connection: Connection) -> None:
     """Instala (idempotente) os gatilhos de somente insercao em custody_records."""
+    from sqlalchemy import inspect
+
     for statement in guard_statements(connection.dialect.name):
         connection.execute(text(statement))
+    if "custody_migrations" in inspect(connection).get_table_names():
+        for statement in _marker_table_statements(connection.dialect.name):
+            connection.execute(text(statement))
 
 
 def custody_guards_installed(connection: Connection) -> bool:

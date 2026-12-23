@@ -9,6 +9,7 @@ from models.case_share import CaseShare
 from models.case_closure import CaseClosure, CaseClosureSignature
 from models.refresh_token import RefreshToken
 from models.hex_panel import HexAnnotation, HexFindingReview, HexTemplate
+from models.custody_admin import CustodyMigration, SystemAlert
 
 __all__ = [
     "User",
@@ -23,4 +24,6 @@ __all__ = [
     "HexAnnotation",
     "HexFindingReview",
     "HexTemplate",
+    "CustodyMigration",
+    "SystemAlert",
 ]

@@ -48,6 +48,9 @@ class VerifyRecordResponse(BaseModel):
     record: CustodyRecordResponse
     computed_hash: str
     signature_valid: bool | None = None
+    signature_status: str | None = None
+    signature_status_label: str | None = None
+    signature_fingerprint: str | None = None
 
 
 class VerifyChainResponse(BaseModel):
@@ -55,6 +58,18 @@ class VerifyChainResponse(BaseModel):
     records_checked: int
     first_invalid: str | None = None
     reason: str | None = None
+    compromised: bool | None = None
+    seal_details: Dict[str, Any] | None = None
+    acknowledged_divergences: List[Dict[str, Any]] | None = None
+
+
+class SealDecisionRequest(BaseModel):
+    decision: str = "reconhecer_divergencia"
+    justification: str
+
+
+class AlertAckRequest(BaseModel):
+    note: str
 
 
 def _serialize_record(record: CustodyRecord) -> CustodyRecordResponse:
@@ -139,6 +154,9 @@ def verify_record(
         record=_serialize_record(rec),
         computed_hash=result["computed_hash"],
         signature_valid=result.get("signature_valid"),
+        signature_status=result.get("signature_status"),
+        signature_status_label=result.get("signature_status_label"),
+        signature_fingerprint=result.get("signature_fingerprint"),
     )
 
 
@@ -160,11 +178,121 @@ def get_signing_keys(
     current_user: User = Depends(get_current_user),
 ):
     """Public Ed25519 key for offline verification."""
+    from services.custody_signing_service import format_fingerprint
+
     signing = CustodySigningService()
     return {
         "signing_key_id": signing.key_id,
         "public_key_pem": signing.public_key_pem(),
+        "fingerprint": signing.fingerprint,
+        "fingerprint_display": format_fingerprint(signing.fingerprint),
     }
+
+
+@router.get("/audit/case/{case_id}/signing-keys")
+def get_case_signing_keys(
+    case_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Todas as chaves envolvidas no caso: a local e as de origem, com a situacao de cada elo."""
+    from services.custody_keyring import keyring_for_case
+    from services.custody_signing_service import format_fingerprint
+
+    get_accessible_case_for_audit(db, case_id, current_user)
+    signing = CustodySigningService()
+    summary = keyring_for_case(db, case_id, signing).summarize()
+    return {
+        "case_id": str(case_id),
+        "local_key": {
+            "label": signing.key_id,
+            "fingerprint": signing.fingerprint,
+            "fingerprint_display": format_fingerprint(signing.fingerprint),
+            "public_key_pem": signing.public_key_pem(),
+        },
+        "origin_keys": summary["origin_keys"],
+        "signatures": {k: v for k, v in summary.items() if k not in ("origin_keys", "local_key")},
+    }
+
+
+@router.post("/audit/case/{case_id}/seal-decision")
+def record_seal_decision(
+    case_id: uuid.UUID,
+    body: SealDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Administrador registra, em elo proprio, a decisao sobre selo divergente."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Somente administrador")
+    get_accessible_case_for_audit(db, case_id, current_user)
+    service = CustodyService(db)
+    try:
+        record = service.record_seal_divergence_decision(
+            case_id, current_user, body.decision, body.justification
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    return {"record_id": str(record.id), "chain": service.verify_chain(case_id)}
+
+
+def _serialize_alert(alert) -> dict:
+    return {
+        "id": str(alert.id),
+        "kind": alert.kind,
+        "severity": alert.severity,
+        "message": alert.message,
+        "details": alert.details or {},
+        "created_at": alert.created_at.isoformat() if alert.created_at else None,
+        "acknowledged_at": alert.acknowledged_at.isoformat() if alert.acknowledged_at else None,
+        "acknowledged_by": str(alert.acknowledged_by) if alert.acknowledged_by else None,
+        "acknowledgement_note": alert.acknowledgement_note,
+    }
+
+
+@router.get("/audit/system-alerts")
+def list_system_alerts(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Alertas permanentes (ex.: gatilho de custodia ausente). So administrador."""
+    from models.custody_admin import SystemAlert
+
+    if current_user.role != "admin":
+        return {"alerts": [], "open": 0}
+    alerts = db.query(SystemAlert).order_by(SystemAlert.created_at.desc()).all()
+    return {
+        "alerts": [_serialize_alert(a) for a in alerts],
+        "open": sum(1 for a in alerts if a.acknowledged_at is None),
+    }
+
+
+@router.post("/audit/system-alerts/{alert_id}/acknowledge")
+def acknowledge_system_alert(
+    alert_id: uuid.UUID,
+    body: AlertAckRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Registra ciencia do administrador; o alerta continua no historico."""
+    from app.utils import utc_now
+    from models.custody_admin import SystemAlert
+
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Somente administrador")
+    note = (body.note or "").strip()
+    if len(note) < 10:
+        raise HTTPException(status_code=422, detail="Descreva o que foi verificado (minimo de 10 caracteres)")
+    alert = db.query(SystemAlert).filter(SystemAlert.id == alert_id).first()
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Alerta nao encontrado")
+    if alert.acknowledged_at is not None:
+        raise HTTPException(status_code=409, detail="Ciencia ja registrada")
+    alert.acknowledged_at = utc_now()
+    alert.acknowledged_by = current_user.id
+    alert.acknowledgement_note = note
+    db.commit()
+    return _serialize_alert(alert)
 
 
 @router.get("/audit/verify-case-forensic/{case_id}")

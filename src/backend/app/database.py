@@ -33,25 +33,9 @@ def _sqlite_foreign_keys(dbapi_conn, connection_record):
         cursor.close()
 
 
-@event.listens_for(engine, "connect")
-def _sqlite_custody_guards(dbapi_conn, connection_record):
-    """SQLite: gatilhos que abortam UPDATE/DELETE em custody_records.
-
-    PostgreSQL recebe a barreira equivalente via Alembic e ``ensure_custody_immutability_guards``.
-    """
-    if engine.dialect.name != "sqlite":
-        return
-    from app.custody_guards import SQLITE_GUARD_STATEMENTS
-
-    cursor = dbapi_conn.cursor()
-    try:
-        for statement in SQLITE_GUARD_STATEMENTS:
-            cursor.execute(statement)
-    except Exception:
-        # Tabela ainda inexistente (antes do create_all): o startup instala depois.
-        pass
-    finally:
-        cursor.close()
+# Os gatilhos de custodia (SQLite e PostgreSQL) sao instalados so pelo startup
+# (``ensure_custody_immutability_guards``) e pelo Alembic. Reinstalar a cada conexao
+# esconderia um gatilho removido, que precisa virar alerta ao administrador.
 
 
 def get_db() -> Session:
