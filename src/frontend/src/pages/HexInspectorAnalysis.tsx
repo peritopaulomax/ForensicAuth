@@ -1,92 +1,76 @@
 /**
  * Painel hexadecimal forense, somente leitura. A tela inteira fica em components/hex.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useCallback, useMemo } from "react";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import "@/components/hex/hex.css";
 import HexWorkbench from "@/components/hex/HexWorkbench";
-import { useGroupAwareEvidence } from "@/hooks/useGroupAwareEvidence";
-import { listCaseEvidences } from "@/services/evidence";
+import HexFileChooser from "@/components/hex/HexFileChooser";
+import { BackLink, type HexBack } from "@/components/hex/HexHeader";
+import { useCaseHexFiles } from "@/components/hex/hexFiles";
+import { leaveHex, readHexOrigin } from "@/components/hex/hexNav";
 
 export default function HexInspectorAnalysis() {
   const { caseId } = useParams<{ caseId: string }>();
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
-  const applyEvidence = useCallback(() => undefined, []);
-  const { evidenceId } = useGroupAwareEvidence(caseId || "", applyEvidence);
-  const [picked, setPicked] = useState<string | null>(params.get("evidence"));
-  const [evidences, setEvidences] = useState<{ id: string; name: string }[]>([]);
-  const [listError, setListError] = useState("");
-  const activeId = picked || evidenceId;
+  const files = useCaseHexFiles(caseId);
+  const activeId = params.get("evidence");
   const offset = byteParam(params.get("offset"));
   const length = byteParam(params.get("length"));
   const initial = useMemo(
     () => (offset == null ? null : { offset, length: length && length > 0 ? length : 1 }),
     [offset, length],
   );
-
-  useEffect(() => {
-    if (!caseId) return;
-    listCaseEvidences(caseId)
-      .then((items) => setEvidences(items.map((item) => ({ id: item.id, name: item.original_filename }))))
-      .catch(() => setListError("Não foi possível listar as evidências do caso."));
-  }, [caseId]);
+  const from = readHexOrigin(location.state);
 
   const choose = useCallback(
     (id: string) => {
-      setPicked(id);
       const next = new URLSearchParams(params);
       next.set("evidence", id);
       next.delete("offset");
       next.delete("length");
-      setParams(next, { replace: true });
+      next.delete("tipo");
+      setParams(next, { replace: true, state: location.state });
     },
-    [params, setParams],
+    [params, setParams, location.state],
   );
 
-  if (!caseId) return null;
-  const backHref = `/cases/${caseId}`;
+  const back: HexBack | null = caseId
+    ? {
+        label: from?.label ?? "Caso",
+        href: from?.url ?? `/cases/${caseId}`,
+        onClick: () => leaveHex(navigate, caseId, from, (window.history.state as { idx?: number } | null)?.idx ?? 0),
+      }
+    : null;
+
+  if (!caseId || !back) return null;
 
   if (!activeId) {
     return (
       <div className="hexwb">
         <header>
-          <a
-            className="hx-back"
-            href={backHref}
-            onClick={(e) => {
-              e.preventDefault();
-              navigate(backHref);
-            }}
-          >
-            ← Caso
-          </a>
+          <BackLink back={back} />
           <h1>Painel hexadecimal</h1>
           <span className="ro">Somente leitura</span>
         </header>
         <div className="hx-center">
-          <p>Escolha a evidência que quer examinar.</p>
-          {listError ? <p className="hx-banner err">{listError}</p> : null}
-          <div className="rw">
-            {evidences.map((item) => (
-              <button type="button" className="b" key={item.id} onClick={() => choose(item.id)}>
-                {item.name}
-              </button>
-            ))}
-          </div>
+          <p>Escolha o arquivo que quer examinar.</p>
+          <HexFileChooser
+            files={files.files}
+            loading={files.loading}
+            error={files.error}
+            currentId={null}
+            preferType={params.get("tipo")}
+            onPick={(file) => choose(file.id)}
+          />
         </div>
       </div>
     );
   }
 
-  return (
-    <HexWorkbench
-      evidenceId={activeId}
-      evidences={evidences}
-      backHref={backHref}
-      onEvidence={choose}
-      initial={initial}
-    />
-  );
+  return <HexWorkbench evidenceId={activeId} files={files} back={back} onEvidence={choose} initial={initial} />;
 }
 
 function byteParam(raw: string | null): number | null {

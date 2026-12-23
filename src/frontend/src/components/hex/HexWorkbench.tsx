@@ -3,7 +3,7 @@ import "./hex.css";
 import FieldInspector from "./FieldInspector";
 import HexDock, { type DockHit, type DockTab } from "./HexDock";
 import HexGrid, { type ColorMode } from "./HexGrid";
-import HexHeader from "./HexHeader";
+import HexHeader, { type HexBack, type HexFilesState } from "./HexHeader";
 import HexMinimap, { type MapBlock } from "./HexMinimap";
 import HexToolbar, { type SearchMode } from "./HexToolbar";
 import StructureTree from "./StructureTree";
@@ -47,8 +47,8 @@ import { TreeModel } from "./treeModel";
 
 interface Props {
   evidenceId: string;
-  evidences: { id: string; name: string }[];
-  backHref: string;
+  files: HexFilesState;
+  back: HexBack;
   onEvidence: (id: string) => void;
   /** Trecho pedido na URL; sem ele a seleção inicial fica no byte 0. */
   initial?: { offset: number; length: number } | null;
@@ -99,7 +99,8 @@ function hexPattern(text: string): string {
   return (s.match(/../g) || []).join(" ");
 }
 
-export default function HexWorkbench({ evidenceId, evidences, backHref, onEvidence, initial }: Props) {
+export default function HexWorkbench({ evidenceId, files, back, onEvidence, initial }: Props) {
+  const evidences = useMemo(() => files.files.map((f) => ({ id: f.id, name: f.label ? `${f.label} · ${f.name}` : f.name })), [files.files]);
   const [reload, setReload] = useState(0);
   const [phase, setPhase] = useState<Phase>("loading");
   const [info, setInfo] = useState<HexInfo | null>(null);
@@ -930,9 +931,9 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
     <div className="hexwb" ref={rootRef} style={style}>
       <HexHeader
         info={info}
-        evidences={evidences}
+        files={files}
         currentId={evidenceId}
-        backHref={backHref}
+        back={back}
         note={failure?.kind === "changed" ? "Arquivo alterado" : phase === "failed" ? "Estrutura indisponível" : undefined}
         onEvidence={onEvidence}
         onCoverage={onCoverage}

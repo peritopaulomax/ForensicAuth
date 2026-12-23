@@ -253,11 +253,28 @@ export default function CaseAnalysisPanels({
 
   function handleMediaGroupClick(media: Exclude<AnalysisMedia, "imagem">, groupId: string) {
     if (!caseId) return;
+    if (getMediaAnalysisGroups(media).find((g) => g.id === groupId)?.opensHexChooser) {
+      openHexChooser(caseId, media);
+      return;
+    }
     navigate(buildMediaGroupUrl(caseId, media, groupId));
   }
 
+  function openHexChooser(id: string, type: string) {
+    const from = `${window.location.pathname}${window.location.search}`;
+    navigate(`/cases/${id}/analysis/hex_inspector?tipo=${encodeURIComponent(type)}`, {
+      state: { hexFrom: { label: "Análises", url: from } },
+    });
+  }
+
   function renderGroupCards(
-    groups: { id: string; title: string; description: string; techniques: { adminOnly?: boolean }[] }[],
+    groups: {
+      id: string;
+      title: string;
+      description: string;
+      techniques: { adminOnly?: boolean }[];
+      opensHexChooser?: boolean;
+    }[],
     onClick: (groupId: string) => void,
     isVisible: (entry: { adminOnly?: boolean }) => boolean,
   ) {
@@ -273,7 +290,7 @@ export default function CaseAnalysisPanels({
       >
         {groups.map((group) => {
           const visible = group.techniques.filter((entry) => isVisible(entry));
-          if (visible.length === 0) return null;
+          if (visible.length === 0 && !group.opensHexChooser) return null;
           return (
             <button
               key={group.id}
@@ -305,7 +322,9 @@ export default function CaseAnalysisPanels({
                 {group.description}
               </p>
               <span style={{ fontSize: "0.72rem", color: "#0369a1", fontWeight: 600 }}>
-                {visible.length} técnica{visible.length !== 1 ? "s" : ""} →
+                {group.opensHexChooser
+                  ? "Escolher arquivo no painel hexadecimal →"
+                  : `${visible.length} técnica${visible.length !== 1 ? "s" : ""} →`}
               </span>
             </button>
           );

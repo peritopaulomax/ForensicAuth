@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties } from "react";
+import HexJumpLink from "@/components/hex/HexJumpLink";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import {
   closeCase,
@@ -1565,6 +1566,14 @@ export default function CaseDetail() {
                 <span style={{ fontSize: "0.72rem", color: "#6b7280", textTransform: "capitalize" }}>
                   {ev.file_type} · {formatBytes(ev.file_size)}
                 </span>
+                {caseId ? (
+                  <HexJumpLink
+                    caseId={caseId}
+                    evidenceId={ev.id}
+                    origin="Evidências do caso"
+                    style={{ fontSize: "0.72rem", color: "#0369a1", alignSelf: "flex-start" }}
+                  />
+                ) : null}
                 {audioMeta && (
                   <span style={{ fontSize: "0.68rem", color: "#9ca3af" }}>
                     {formatAudioSampleRate(audioMeta.sample_rate_hz ?? null)} ·{" "}
@@ -1612,8 +1621,8 @@ export default function CaseDetail() {
             const labelGroups = groupQuestionedByLabel(sectionEvs);
             const isAudioSection = fileType === "audio";
             const evidenceGridColumns = isAudioSection
-              ? "40px 72px minmax(120px, 1.3fr) 72px 100px 88px 80px 68px minmax(70px, 0.9fr) 72px 130px 76px 72px"
-              : "40px 72px 1.6fr 100px 120px 140px 80px 76px 72px";
+              ? "40px 72px minmax(120px, 1.3fr) 72px 100px 88px 80px 68px minmax(70px, 0.9fr) 72px 130px 76px 190px"
+              : "40px 72px 1.6fr 100px 120px 140px 80px 76px 190px";
             const metaCell: CSSProperties = {
               fontSize: "0.8rem",
               color: "#6b7280",
@@ -1858,6 +1867,14 @@ export default function CaseDetail() {
                 style={{ display: "flex", alignItems: "center", gap: "0.15rem" }}
                 onClick={(e) => e.stopPropagation()}
               >
+              {caseId ? (
+                <HexJumpLink
+                  caseId={caseId}
+                  evidenceId={ev.id}
+                  origin="Evidências do caso"
+                  style={{ fontSize: "0.75rem", color: "#0369a1", marginRight: "0.35rem", whiteSpace: "nowrap" }}
+                />
+              ) : null}
               <button
                 type="button"
                 onClick={() => void handleDownloadEvidence(ev)}

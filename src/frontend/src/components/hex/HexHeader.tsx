@@ -1,11 +1,27 @@
+import { useEffect, useRef, useState } from "react";
 import type { CoverageSummary, HexInfo, Status } from "./hexApi";
+import HexFileChooser from "./HexFileChooser";
+import type { HexFile } from "./hexFiles";
 import { N, pct } from "./hexFormat";
+
+export interface HexBack {
+  /** Nome da tela de origem; "Caso" quando o painel foi aberto por link direto. */
+  label: string;
+  href: string;
+  onClick: () => void;
+}
+
+export interface HexFilesState {
+  files: HexFile[];
+  loading: boolean;
+  error: string;
+}
 
 interface Props {
   info: HexInfo | null;
-  evidences: { id: string; name: string }[];
+  files: HexFilesState;
   currentId: string;
-  backHref: string;
+  back: HexBack;
   /** Texto no lugar da cobertura quando não há estrutura para mostrar. */
   note?: string;
   onEvidence: (id: string) => void;
@@ -33,22 +49,66 @@ function coverageText(cov: CoverageSummary): string {
   return parts.join(" · ");
 }
 
-export default function HexHeader({ info, evidences, currentId, backHref, note, onEvidence, onCoverage }: Props) {
+export function BackLink({ back }: { back: HexBack }) {
+  return (
+    <a
+      className="hx-back"
+      href={back.href}
+      title={`Voltar para ${back.label}`}
+      onClick={(e) => {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        back.onClick();
+      }}
+    >
+      ← {back.label}
+    </a>
+  );
+}
+
+export default function HexHeader({ info, files, currentId, back, note, onEvidence, onCoverage }: Props) {
   const cov = info?.coverage_summary;
+  const [choosing, setChoosing] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!choosing) return;
+    const away = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setChoosing(false);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [choosing]);
+  const current = files.files.find((f) => f.id === currentId);
+  const name = current ? `${current.label ? `${current.label} · ` : ""}${current.name}` : info?.filename ?? "…";
   return (
     <header>
-      <a className="hx-back" href={backHref} title="Voltar ao caso">
-        ← Caso
-      </a>
+      <BackLink back={back} />
       <h1>Painel hexadecimal</h1>
-      <select aria-label="Arquivo" value={currentId} onChange={(e) => onEvidence(e.target.value)}>
-        {evidences.length ? null : <option value={currentId}>{info?.filename ?? "…"}</option>}
-        {evidences.map((item) => (
-          <option key={item.id} value={item.id}>
-            {item.name}
-          </option>
-        ))}
-      </select>
+      <span className="hx-fw" ref={wrapRef}>
+        <button
+          type="button"
+          className="hx-file"
+          aria-haspopup="dialog"
+          aria-expanded={choosing}
+          title={`${name} — trocar de arquivo`}
+          onClick={() => setChoosing((v) => !v)}
+        >
+          {name} ▾
+        </button>
+        {choosing ? (
+          <HexFileChooser
+            files={files.files}
+            loading={files.loading}
+            error={files.error}
+            currentId={currentId}
+            onClose={() => setChoosing(false)}
+            onPick={(file) => {
+              setChoosing(false);
+              if (file.id !== currentId) onEvidence(file.id);
+            }}
+          />
+        ) : null}
+      </span>
       {info ? (
         <span className="mut m" title={info.sha256}>
           {N(info.file_size)} bytes · SHA-256 {info.sha256.slice(0, 8)}…

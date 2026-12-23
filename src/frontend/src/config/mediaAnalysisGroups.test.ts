@@ -1,10 +1,13 @@
 import { describe, it, expect } from "vitest";
+import { IMAGE_ANALYSIS_GROUPS } from "./imageAnalysisGroups";
 import {
   AUDIO_ANALYSIS_GROUPS,
   VIDEO_ANALYSIS_GROUPS,
   PDF_ANALYSIS_GROUPS,
   MEDIA_GROUP_CATALOG,
+  HEX_TECHNIQUE_ID,
   getMediaAnalysisGroup,
+  getMediaAnalysisGroups,
   findMediaGroupForTechnique,
   isMediaTechniqueVisible,
   resolveMediaTechniqueTabLabel,
@@ -48,7 +51,7 @@ describe("mediaAnalysisGroups", () => {
     const group = getMediaAnalysisGroup("audio", "audio-estrutura");
     expect(group).toBeTruthy();
     const labels = group!.techniques.map((e) => resolveMediaTechniqueTabLabel(e));
-    expect(labels).toEqual(["Metadados", "Parser MP3", "Parser Opus", "Hexadecimal"]);
+    expect(labels).toEqual(["Metadados", "Parser MP3", "Parser Opus"]);
   });
 
   it("finds audio metadata in estrutura group", () => {
@@ -68,7 +71,7 @@ describe("mediaAnalysisGroups", () => {
     const group = getMediaAnalysisGroup("video", "video-estrutura");
     expect(group).toBeTruthy();
     const labels = group!.techniques.map((e) => resolveMediaTechniqueTabLabel(e));
-    expect(labels).toEqual(["Metadados", "Parser ISO BMFF", "Similaridade ISO BMFF", "Hexadecimal"]);
+    expect(labels).toEqual(["Metadados", "Parser ISO BMFF", "Similaridade ISO BMFF"]);
     expect(findMediaGroupForTechnique("video_metadata")?.group.id).toBe("video-estrutura");
   });
 
@@ -85,5 +88,17 @@ describe("mediaAnalysisGroups", () => {
     expect(AUDIO_ANALYSIS_GROUPS.length).toBeGreaterThanOrEqual(3);
     expect(VIDEO_ANALYSIS_GROUPS.length).toBeGreaterThanOrEqual(2);
     expect(PDF_ANALYSIS_GROUPS.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("o painel hexadecimal não é aba de grupo; Documento abre o seletor do painel", () => {
+    for (const media of ["audio", "video", "pdf", "documento"] as const) {
+      for (const group of getMediaAnalysisGroups(media)) {
+        expect(group.techniques.map((t) => t.id)).not.toContain(HEX_TECHNIQUE_ID);
+      }
+    }
+    for (const group of IMAGE_ANALYSIS_GROUPS) {
+      expect(group.techniques.map((t) => t.id)).not.toContain(HEX_TECHNIQUE_ID);
+    }
+    expect(getMediaAnalysisGroups("documento")[0].opensHexChooser).toBe(true);
   });
 });

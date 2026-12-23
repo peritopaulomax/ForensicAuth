@@ -9,7 +9,10 @@ import {
 } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import EvidenceSelectorFactory from "@/components/EvidenceSelectorFactory";
+import HexJumpLink from "@/components/hex/HexJumpLink";
+import { HEX_BUTTON_STYLE, hexUrl } from "@/components/hex/hexNav";
 import {
+  HEX_TECHNIQUE_ID,
   getMediaAnalysisGroup,
   isMediaTechniqueDisabled,
   isMediaTechniqueVisible,
@@ -132,8 +135,17 @@ export default function MediaAnalysisGroupPage() {
     setSelectionSource(source);
   }, [followEpoch, record]);
 
+  // Links antigos para a aba Hexadecimal abrem o painel, que não é mais aba de grupo.
   useEffect(() => {
-    if (!tabIds.length) return;
+    if (!caseId || searchParams.get("tab") !== HEX_TECHNIQUE_ID) return;
+    const evidence = searchParams.get("evidence");
+    navigate(evidence ? hexUrl({ caseId, evidenceId: evidence }) : `/cases/${caseId}/analysis/${HEX_TECHNIQUE_ID}`, {
+      replace: true,
+    });
+  }, [caseId, searchParams, navigate]);
+
+  useEffect(() => {
+    if (!tabIds.length || activeTab === HEX_TECHNIQUE_ID) return;
     if (!tabIds.includes(activeTab)) {
       const next = new URLSearchParams(searchParams);
       next.set("tab", tabIds[0]);
@@ -156,7 +168,9 @@ export default function MediaAnalysisGroupPage() {
             requested ||
             (stored?.phase === "running" && stored.pathname === window.location.pathname ? stored.evidenceId : null);
           const match = preferred ? filtered.find((item) => item.id === preferred) : undefined;
-          setEvidenceId(match?.id ?? filtered[0].id);
+          // Derivado não está na lista de evidências do caso; a URL que o pediu vale.
+          const derivative = requested && searchParams.get("source") === "derivative" ? requested : null;
+          setEvidenceId(match?.id ?? derivative ?? filtered[0].id);
           setSelectionSource(searchParams.get("source") === "derivative" ? "derivative" : "original");
         }
       })
@@ -280,6 +294,19 @@ export default function MediaAnalysisGroupPage() {
           selectionSource={selectionSource}
           onSelect={onSelectEvidence}
         />
+        {evidenceId ? (
+          <p style={{ margin: "0.75rem 0 0" }}>
+            <HexJumpLink
+              caseId={caseId}
+              evidenceId={evidenceId}
+              origin={activeEntry ? resolveMediaTechniqueTabLabel(activeEntry) : group.title}
+              keep={{ evidence: evidenceId, source: selectionSource === "derivative" ? "derivative" : null }}
+              style={HEX_BUTTON_STYLE}
+            >
+              Abrir no hexadecimal
+            </HexJumpLink>
+          </p>
+        ) : null}
         {!evidenceId && (
           <p style={{ margin: "0.75rem 0 0", fontSize: "0.82rem", color: "#9ca3af" }}>
             Selecione uma evidência para habilitar o processamento nas abas abaixo.

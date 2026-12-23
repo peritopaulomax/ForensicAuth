@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { downloadEvidenceFile, listCaseDerivatives } from "@/services/evidence";
+import HexJumpLink from "@/components/hex/HexJumpLink";
 import ConfirmDestructiveDeleteModal from "@/components/ConfirmDestructiveDeleteModal";
 import DerivativeThumbnailPair from "@/components/DerivativeThumbnailPair";
 import DerivationGraphModal from "@/components/DerivationGraphModal";
@@ -302,6 +303,20 @@ export default function DerivativesPanel({
         >
           {exportingId === evidence.id ? "…" : "Exportar"}
         </button>
+        <HexJumpLink
+          caseId={caseId}
+          evidenceId={evidence.id}
+          origin="Derivados"
+          style={{
+            ...actionButtonStyle,
+            background: "#fff",
+            color: "#0369a1",
+            border: "1px solid #bae6fd",
+            textDecoration: "none",
+            display: "inline-flex",
+            alignItems: "center",
+          }}
+        />
         <button
           type="button"
           onClick={() => setGraphTarget(evidence)}

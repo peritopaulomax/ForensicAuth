@@ -17,7 +17,12 @@ export interface MediaAnalysisGroup {
   description: string;
   techniques: MediaTechniqueEntry[];
   batchTab?: boolean;
+  /** Card sem abas: abre o seletor de arquivo do painel hexadecimal. */
+  opensHexChooser?: boolean;
 }
+
+/** O painel hexadecimal não é aba de grupo; abre pelo botão ao lado da evidência. */
+export const HEX_TECHNIQUE_ID = "hex_inspector";
 
 const _AUDIO_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
   {
@@ -36,7 +41,6 @@ const _AUDIO_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
       { kind: "plugin", id: "audio_metadata" },
       { kind: "plugin", id: "mp3_parser" },
       { kind: "plugin", id: "opus_parser" },
-      { kind: "plugin", id: "hex_inspector" },
     ],
   },
   {
@@ -64,7 +68,6 @@ const _VIDEO_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
       { kind: "plugin", id: "video_metadata" },
       { kind: "plugin", id: "isomedia_parser" },
       { kind: "plugin", id: "isomedia_compare" },
-      { kind: "plugin", id: "hex_inspector" },
     ],
   },
   {
@@ -110,7 +113,6 @@ const _PDF_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
       "Browser estrutural: árvore, XREF gravada vs interpretada, objetos, HEX e análises forenses sob demanda.",
     techniques: [
       { kind: "plugin", id: "pdf_inspector" },
-      { kind: "plugin", id: "hex_inspector" },
     ],
   },
 ];
@@ -120,7 +122,8 @@ const _DOCUMENT_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
     id: "documento-estrutura",
     title: "Estrutura de documento",
     description: "Painel hexadecimal para ZIP, XML e JSON.",
-    techniques: [{ kind: "plugin", id: "hex_inspector" }],
+    techniques: [],
+    opensHexChooser: true,
   },
 ];
 
