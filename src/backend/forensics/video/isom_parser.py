@@ -66,6 +66,11 @@ CONTAINER_BOXES = frozenset(
 )
 
 
+def _box_type_is_valid(raw: bytes) -> bool:
+    """Tipo ISOBMFF tem quatro bytes ASCII imprimíveis. Tipo com NUL não é caixa."""
+    return len(raw) == 4 and all(0x20 <= byte <= 0x7E for byte in raw)
+
+
 def _decode_box_type(raw: bytes) -> str:
     try:
         return raw.decode("ascii")
@@ -265,6 +270,8 @@ def _read_box_header(file_obj, file_size: int) -> Optional[Dict[str, Any]]:
     if len(raw_header) < 8:
         return None
     size32, box_type_raw = struct.unpack(">I4s", raw_header)
+    if not _box_type_is_valid(box_type_raw):
+        return None
     box_type = _decode_box_type(box_type_raw)
     header_size = 8
     size = int(size32)

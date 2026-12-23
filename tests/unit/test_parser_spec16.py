@@ -221,6 +221,12 @@ def test_bmff_01_trailing_unrecognized_bytes(tmp_path: Path):
         blob += report_path.read_text(encoding="utf-8")
     assert str(unrecognized["start"]) in blob
     assert str(unrecognized["length"]) in blob
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["coverage"]["unrecognized_bytes"] == unrecognized["length"]
+    assert any(item.get("code") == "BMFF_TRAILING" for item in report["findings_v2"])
+    tree_ok = json.loads((tmp_path / "ok" / "isom_tree.json").read_text(encoding="utf-8"))
+    tree_bad = json.loads((tmp_path / "bad" / "isom_tree.json").read_text(encoding="utf-8"))
+    assert [node["type"] for node in tree_ok] == [node["type"] for node in tree_bad]
 
 
 def test_bmff_02_oversize_box_alerts(tmp_path: Path):
