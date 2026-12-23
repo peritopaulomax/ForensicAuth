@@ -55,6 +55,9 @@ Stack confirmada: FastAPI + SQLAlchemy + Celery + Redis + PostgreSQL + React/Vit
 | Plugins + registry | UI/API desacoplados do algoritmo | `core/forensic_plugin.py` |
 | Offline | Conformidade / air-gap institucional | RNF-01 |
 | Standby plugins | Reserva no registry; sem nomes ativos | `STANDBY_PLUGIN_NAMES` (vazio) |
+| Selo conferido antes de cada elo | Divergência não pode ser selada por cima; só o administrador a reconhece, em elo próprio | `CustodyService.create_record`, [decisões 2026-12-23](developer/DECISOES-2026-12-23.md) |
+| Chaves de origem dentro da cadeia | VCP importado é conferido elo a elo pela chave que o assinou; a chave só entra por elo assinado localmente | `services/custody_keyring.py` |
+| Selagem única de casos antigos | Startup não cria selo; migração `seal_legacy_cases_v1` roda uma vez | `app/db_migrations.py` |
 
 ## Fronteiras
 
@@ -98,7 +101,11 @@ Sair da tela não encerra o job sozinho. O cliente mantém o job recuperável, r
 | Alterar `forensics/`/`vendor/` | Crítico | Teste de equivalência + aprovação |
 | ACL ausente em rota por `job_id` | Crítico | `get_accessible_job` nas rotas de status, resultado, arquivo e cancelamento; teste com dois peritos |
 | Custódia mutável no banco | Alto (era Crítico) | Gatilhos negam `UPDATE`/`DELETE`/`TRUNCATE` (SQLite e PostgreSQL, `app/custody_guards.py`); startup não reescreve elos; teste em PostgreSQL real. Pendente: role de execução sem DDL, pois o dono da tabela ainda pode desativar gatilhos |
-| Restart ocultando adulteração | Crítico → mitigado | Reconciliação que reassinava cadeias removida; selo só para cadeia válida; `tools/audit_custody_chains.py` antes/depois de deploy |
+| Restart ocultando adulteração | Crítico → mitigado | Reconciliação que reassinava cadeias removida; startup não cria selo (selagem única na migração); selo divergente nunca é refeito por cima; `tools/audit_custody_chains.py` + `compare_custody_audits.py` antes/depois de deploy |
+| Gatilho removido sem aviso | Alto → mitigado | Banco já migrado sem gatilho grava alerta permanente (`system_alerts`) antes de reinstalar; marca no banco e em arquivo ao lado da chave |
+| Rollback para versão anterior aos gatilhos | Crítico → procedimento | `db-pre` não tem gatilhos e a versão antiga reassina cadeias com elo faltando (medido: 60 elos). Instalar `tools/install_custody_guards.py` antes de subir a versão antiga (`docs/deploy/ATUALIZACAO-PRODUCAO.md`) |
+| Chave de custódia trocada em silêncio | Alto → mitigado | Sem arquivo de chave e com elos assinados, a API não sobe; impressão digital no log de startup |
+| Caso importado sem chave de origem | Médio | Aparece como "chave de origem ausente" (não "comprometido"); administrador informa o VCP original |
 | DB e filesystem fora de sincronia | Alto | Backup/restore conjunto + verificação forense |
 | Template de produção incompleto | Alto | Completar env, validar Compose e executar smoke antes de dados reais |
 
