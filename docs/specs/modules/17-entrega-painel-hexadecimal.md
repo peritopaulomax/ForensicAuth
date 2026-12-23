@@ -27,12 +27,17 @@ A primeira entrega foi revista no mesmo dia. Esta seção vale mais que o regist
 | Templates | Caixa de texto; resultado não aparecia na tela | Campo criado pela seleção, valor lido na hora, árvore e bytes coloridos | `test_hex_ksy.py`, `templateModel.test.ts`, `templateReveal.test.ts` |
 | Templates `.ksy` | Recusava `file-extension`, enums e `switch-on`; ignorava `instances` | Lê `seq`, `instances`, `switch-on`, enums, bits e repetições; importar, baixar e modelos prontos | `test_hex_ksy.py`, `segments.test.ts`, `templateModel.test.ts` |
 | Envio de evidências | Recusava GIF, FLAC, AMR, WMA, WMV, MKV, WebM, DOCX e XLSX | Aceita todo formato que o painel lê, menos SVG | `test_evidence.py` |
+| Derivados | Quadro gravado em pasta do servidor, com PNG ilegível | "Salvar em derivados": quadro, bytes, conteúdo de item, entropia, histograma, achados, estrutura e comparação, com registro na custódia e reprodução | `test_hex_export.py`, `test_hex_api.py` |
+| Job dos derivados | Um job por salvamento | Um job por leitura; a receita (tipo, posição, template, referência) fica no derivado. "Reproduzir" relê o arquivo sem usar o índice, refaz todos os derivados e compara cada hash. `INCOMPLETE` quando algum não pôde ser refeito. Jobs antigos, com `export_kind`, continuam válidos | `test_one_reading_is_one_job_and_each_derivative_keeps_its_recipe`, `test_reproduction_catches_a_wrong_derivative_and_a_wrong_index`, `test_job_from_the_old_model_still_works` |
+| Marca de achado | "!" subia até a raiz | "!" só no item do achado, com cor pela gravidade; na raiz, a quantidade, que abre a lista | `test_finding_marks_only_its_own_item` |
+| Explicação dos campos | 29% dos tipos de campo nas amostras | Todos, menos nomes escolhidos pelo autor em XML e JSON; textos em `binary_map/explain.py` | `test_every_field_is_explained_except_names_chosen_by_the_author` |
+| PNG, BMP e MP4 | Lidos só por bloco | Campo a campo: dimensões, datas, textos, rotação, codec, tabelas e etiquetas | `test_hex_formats.py` |
 | XML e JSON | JSON em um nó só; XML em lista plana de marcações, até 5.000 | Árvore aninhada com a posição de cada chave, atributo e valor; arquivo quebrado mostra o que foi lido até o erro; limites de 32 MB, 300 mil itens e 500 níveis | `test_hex_textual.py`, `treeModel.test.ts` |
 | PDF | Só a posição do início de cada objeto, até 5.000 | Segmentos físicos com número, geração, valores e stream de cada objeto; confere xref, startxref, `/Length`, `endobj` e bytes após `%%EOF`; não abre streams comprimidos; campos internos até 250 mil itens | `test_hex_pdf.py` |
 | WAV e AVI | Sem leitor | Blocos RIFF, inclusive BWF, RF64 e OpenDML; confere tamanhos, campos de `fmt`, contagem de quadros e índice `idx1`; não decodifica áudio nem vídeo; até 400 mil itens | `test_hex_riff.py` |
 | TIFF, ZIP/DOCX, AAC, MPEG-TS, JPEG 2000 | Só os blocos externos | Campos com valor; confere CRC-32 e diretório do ZIP, continuidade do TS, trechos sem referência do TIFF | `test_hex_formats.py` |
 | WebP, GIF, FLAC, MKV/WebM, AMR, WMA/WMV | Sem leitor, ou só os blocos | Campos, quadros com tempo; confere CRC e numeração do FLAC, índice do MKV e totais do ASF | `test_hex_formats.py`, `test_hex_riff.py` |
-| Versão do leitor | Fixa | `READER_BUNDLE_VERSION` 2.6.0; teste exige versão nova quando o resultado muda | `test_reader_result_change_requires_version_bump` |
+| Versão do leitor | Fixa | `READER_BUNDLE_VERSION` 2.7.0; teste exige versão nova quando o resultado muda | `test_reader_result_change_requires_version_bump` |
 | Acesso | Aba dentro das técnicas | Botão em cada evidência e derivado, "Ver nos bytes" nos achados, volta à origem | `hexNav.test.tsx`, `hexFiles.test.ts`, `test_derivative_gets_same_acl_and_hash_check_as_original` |
 | Testes | Gravavam em `data/results` | Diretório temporário, com guarda que falha se `data/` mudar | commit `823e1bb` |
 
@@ -166,7 +171,7 @@ Falhas da suíte padrão, reproduzidas:
 | E2E-HEX-001 | parcial | JPEG no navegador: bytes, árvore e quadro; Opus automatizado não rodou |
 | E2E-HEX-002 | parcial | link presente na comparação JPEG; parser Opus tem o link no código |
 | Autor usa template não aprovado; admin aprova | feito na API | `test_template_author_uses_unapproved_and_admin_approves` |
-| Quadro com hash, offset, template e versão | feito | `test_proof_records_hash_and_offset` e arquivo gerado no navegador |
+| Quadro com hash, offset, template e versão | feito | `test_export_saves_derivatives_with_custody_and_exploring_does_not` e arquivo gerado no navegador |
 | Achado sem linguagem de fraude | feito no código dos leitores | revisão textual das mensagens; sem amostra real |
 | RN-HEX-01 a 18 | parcial | o que tem teste está acima; o restante permanece pendente |
 | Avaliação com peritos | não executada | — |
@@ -178,7 +183,7 @@ Falhas da suíte padrão, reproduzidas:
 - A primeira abertura do painel falhou com HTTP 500 porque o inspetor de valores serializava `NaN`. Os floats não finitos agora saem como `null`.
 - A busca em Python não percorre 5 GB em 5 s. O teto devolve resultado parcial.
 - Comparação, padrões e estatística grande ainda rodam no pedido HTTP, sem job separado.
-- O quadro PNG desenha o texto com glifo aproximado. O texto do quadro é a referência.
+- O quadro em imagem mostra até 256 bytes; o texto que o acompanha, até 64 KB. Os dois declaram o corte.
 - A tela cobre árvore, bytes, busca, inspetor, achados, estatística, padrões, comparação, marcações e templates. Teclado, minimapa e codificações estão na tela; não houve roteiro E2E para cada tecla.
 - Índice acima de 512 MB é recusado. A cota de 20 GB apaga o índice mais antigo. Essa cota não foi exercitada com disco cheio.
 

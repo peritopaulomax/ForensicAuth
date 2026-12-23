@@ -102,7 +102,7 @@ Cor por tipo de estrutura. Não identificado: cinza hachurado e texto. Achado: c
 
 ### 4.4 Teclado
 
-`Ctrl+G` ir para offset · `Ctrl+F` buscar · `F3`/`Shift+F3` · `Alt+←/→` · `Shift+setas` · `B` marcar · `N` próximo campo · `U` próximo não identificado · `C` copiar com referência.
+`Ctrl+G` ir para offset · `Ctrl+F` buscar · `F3`/`Shift+F3` · `Alt+←/→` · `Shift+setas` · `B` marcar · `N` próximo campo · `U` próximo não identificado.
 
 "Ir para" aceita decimal, hexadecimal, percentual, `+N`, `-N`, `fim-N` e nome de campo.
 
@@ -301,7 +301,7 @@ Prefixo `/api/v1/hex-inspector`. Toda rota de evidência usa `get_accessible_evi
 | `GET /{evidence_id}/time?seconds=` ou `?offset=` | Byte ↔ tempo |
 | `GET/POST/PATCH/DELETE /{evidence_id}/annotations` | Marcações |
 | `POST /{evidence_id}/findings/{key}/review` | Classificação |
-| `POST /{evidence_id}/materialize` | Quadro ou trecho para derivado |
+| `POST /{evidence_id}/export` | Salva quadro, trecho, conteúdo, gráfico ou tabela nos derivados |
 | `GET/POST /templates` | Listar e criar |
 | `POST /templates/{id}/submit` | Autor envia ao administrador |
 | `POST /templates/{id}/approve` | Administrador aprova |

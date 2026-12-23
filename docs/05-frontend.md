@@ -113,6 +113,8 @@ Casos `storage_mode=peritus`: na execução de técnicas, a UI lista “Arquivos
 - Template não aprovado mostra faixa na tela e marca no quadro de prova. O autor usa o próprio rascunho; o administrador aprova ou devolve.
 - A aba Templates importa e baixa `.ksy` (linguagem Kaitai Struct) e oferece modelos prontos em `forensics/binary_map/templates/modelos`. São pontos de partida: a leitura automática é feita em Python e confere mais coisas. O motor recusa `imports`, `process` e tipos opacos, com a linha do erro.
 - Quando os dados não batem com o template, a leitura para ali, mantém o que já leu e mostra a posição, o motivo e a linha. Onde dois campos cobrem o mesmo byte, a tela mostra o menor.
+- Explorar não grava nada. **Salvar em derivados** é a única saída do painel: chama `POST /hex-inspector/{id}/export`, que promove os arquivos e registra `derivative_saved`. Há um job `hex_inspector` por leitura (arquivo e versão do leitor), criado no primeiro salvamento; cada derivado guarda a própria receita em `parameters` (`services/hex_export_service.py`). As imagens são desenhadas no servidor, a partir da evidência. O mesmo pedido não cria segunda cópia.
+- A explicação de cada campo fica em `forensics/binary_map/explain.py`, uma tabela por formato.
 - A primeira abertura de um arquivo cria um índice em `RESULTS_DIR/hex-index`. Ele é descartável; marcações e templates ficam no banco.
 
 ## Exclusão destrutiva (evidências, referências, derivados)
