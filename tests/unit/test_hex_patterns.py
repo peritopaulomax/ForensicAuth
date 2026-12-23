@@ -71,14 +71,47 @@ def test_chained_copies_of_the_same_stretch_are_one_finding():
     ]
 
 
-def test_regular_spacing_without_contiguity_is_periodic():
+def test_equidistant_copies_with_different_content_between_are_a_copy():
     body = _unique(400)
     piece = body[0:8]
     for start in (100, 200, 300):
         body[start : start + 8] = piece
     found = structural_repeat(_units(body))
+    assert found["periodic"] == []
+    assert len(found["copies"]) == 1
+    assert [occ["count"] for occ in found["copies"][0]["occurrences"]] == [8, 8, 8, 8]
+
+
+def test_short_piece_with_signal_period_far_from_the_signal_is_a_copy():
+    cycle = _unique(10)
+    body = cycle * 30 + _unique(400, start=5000)
+    body[500:505] = body[400:405]
+    body[510:515] = body[400:405]
+    found = structural_repeat(_units(body))
+    assert len(found["periodic"]) == 1 and found["periodic"][0]["partial"] is False
+    assert len(found["copies"]) == 1
+
+
+def test_short_pieces_next_to_the_signal_with_same_period_are_partial():
+    cycle = _unique(10)
+    lead = _unique(40, start=5000)
+    lead[20:25] = lead[30:35] = cycle[0:5]
+    body = lead + cycle * 30
+    units = _units(body)
+    found = structural_repeat(units)
     assert found["copies"] == []
-    assert len(found["periodic"]) == 1 and found["periodic"][0]["period_units"] == 100
+    assert min(item["start"]["offset"] for item in found["periodic"]) == units[20]["offset"]
+
+
+def test_short_pieces_chained_up_to_the_signal_are_partial():
+    cycle = _unique(10)
+    lead = _unique(60, start=5000)
+    # 25..30 volta em 35..40; 41..46 volta em 51..56, a 4 pacotes do sinal que começa em 60.
+    lead[35:40] = lead[25:30]
+    lead[51:56] = lead[41:46]
+    found = structural_repeat(_units(lead + cycle * 30))
+    assert found["copies"] == []
+    assert sorted(item["partial"] for item in found["periodic"]) == [False, True]
 
 
 def test_long_copy_in_periodic_file_is_still_a_copy():

@@ -85,7 +85,7 @@ REPEAT_MIN_BYTES = 4
 REPEAT_MIN_RUN = 4
 REPEAT_MAX_POSITIONS = 64
 REPEAT_MAX_RUNS = 20000
-# Periódico: o trecho aparece ao menos 3 vezes em intervalo regular.
+# Periódico: o trecho volta ao menos 3 vezes seguidas, sem nada diferente entre as voltas.
 PERIODIC_MIN_OCCURRENCES = 3
 REPEAT_FILTER = "silêncio e unidades de até 3 bytes excluídos; mínimo de 4 em sequência"
 
@@ -169,17 +169,15 @@ def _segments(runs: list[tuple[int, int, int]]) -> list[tuple[int, int]]:
     return [(lo, hi) for lo, hi in merged]
 
 
-def _period(runs: list[tuple[int, int, int]], segments: list[tuple[int, int]]) -> int | None:
-    """Defasagem do padrão regular, ou None quando é cópia isolada."""
+def _period(runs: list[tuple[int, int, int]]) -> int | None:
+    """Período do sinal, ou None quando é cópia.
+
+    Periódico só quando a repetição preenche o intervalo inteiro: a sequência idêntica cobre
+    ao menos duas voltas seguidas, sem conteúdo diferente entre as ocorrências. Trechos iguais
+    separados por conteúdo diferente são cópia, mesmo em intervalo regular.
+    """
     contiguous = [lag for _start, lag, size in runs if size >= (PERIODIC_MIN_OCCURRENCES - 1) * lag]
-    if contiguous:
-        return min(contiguous)
-    if len(segments) >= PERIODIC_MIN_OCCURRENCES:
-        steps = {segments[k + 1][0] - segments[k][0] for k in range(len(segments) - 1)}
-        sizes = {hi - lo for lo, hi in segments}
-        if max(steps) - min(steps) <= 1 and max(sizes) - min(sizes) <= 1:
-            return min(steps)
-    return None
+    return min(contiguous) if contiguous else None
 
 
 def _point(units: list[dict], index: int) -> dict:
@@ -201,13 +199,15 @@ def structural_repeat(
     """Sequências de pacotes ou quadros idênticos byte a byte, agrupadas.
 
     units: dicts com key e eligible (de unit_key), offset, end, time, duration, node_id, na ordem do arquivo.
-    Sequências sobrepostas ou encadeadas do mesmo trecho viram um grupo. Grupo com o trecho
-    em intervalo regular (3 vezes ou mais) é padrão periódico; os demais são cópias.
+    Sequências sobrepostas ou encadeadas do mesmo trecho viram um grupo. Grupo em que o trecho
+    volta 3 vezes ou mais seguidas, sem conteúdo diferente entre as voltas, é padrão periódico;
+    os demais são cópias, mesmo quando as posições são equidistantes.
     """
     runs, limit_reached = _diagonal_runs(units, minimum_run, report)
     copies: list[dict] = []
     periodic: list[dict] = []
     candidates: list[tuple[list[tuple[int, int, int]], list[tuple[int, int]]]] = []
+    spans: list[tuple[int, int, int]] = []
 
     def pattern(period: int, lo: int, hi: int, repetitions: int, partial: bool) -> dict:
         step_s = (units[lo + period].get("time") or 0) - (units[lo].get("time") or 0) if lo + period < len(units) else None
@@ -225,26 +225,42 @@ def structural_repeat(
     for members in sorted(_group_runs(runs), key=lambda g: min(runs[n][0] for n in g)):
         group = [runs[n] for n in members]
         segments = _segments(group)
-        period = _period(group, segments)
+        period = _period(group)
         if period is not None:
             lo, hi = segments[0][0], segments[-1][1]
             periodic.append(pattern(period, lo, hi, (hi - lo) // period, False))
+            spans.append((period, lo, hi))
         else:
             candidates.append((group, segments))
 
-    # Trecho curto que volta a 1 ou 2 períodos de um padrão periódico do arquivo é parte do mesmo sinal.
-    periods = sorted({item["period_units"] for item in periodic})
+    # Parcial: só trecho curto dentro ou ao lado (até um período) de sinal periódico já
+    # confirmado, que volta com o mesmo período. Trecho absorvido estende o alcance do sinal,
+    # para cobrir o encoder que converge aos poucos. Fora disso é cópia.
+    def fits(group: list[tuple[int, int, int]], segments: list[tuple[int, int]]) -> int | None:
+        for n, (period, lo, hi) in enumerate(spans):
+            same = all(lag == period and size < lag for _s, lag, size in group)
+            near = segments[-1][1] >= lo - period and segments[0][0] <= hi + period
+            if same and near:
+                return n
+        return None
+
     fragments: dict[int, list[tuple[int, int]]] = {}
-    isolated = []
-    for group, segments in candidates:
-        fit = next(
-            (p for p in periods if all(lag in (p, 2 * p) and size < lag for _s, lag, size in group)),
-            None,
-        )
-        if fit is None:
-            isolated.append(group)
-        else:
-            fragments.setdefault(fit, []).extend(segments)
+    pending = candidates
+    changed = True
+    while changed:
+        changed = False
+        rest = []
+        for group, segments in pending:
+            n = fits(group, segments)
+            if n is None:
+                rest.append((group, segments))
+                continue
+            period, lo, hi = spans[n]
+            spans[n] = (period, min(lo, segments[0][0]), max(hi, segments[-1][1]))
+            fragments.setdefault(period, []).extend(segments)
+            changed = True
+        pending = rest
+    isolated = [group for group, _segments in pending]
     for period, segments in fragments.items():
         lo, hi = min(s[0] for s in segments), max(s[1] for s in segments)
         periodic.append(pattern(period, lo, hi, len(segments), True))

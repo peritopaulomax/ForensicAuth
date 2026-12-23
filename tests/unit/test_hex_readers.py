@@ -77,6 +77,58 @@ def test_opus_nodes_carry_category_help_and_time():
     assert len(payload["units"]) == 751
 
 
+def _ogg_pages(data: bytes) -> list[dict]:
+    pages, offset = [], 0
+    while offset < len(data):
+        count = data[offset + 26]
+        segments = data[offset + 27 : offset + 27 + count]
+        body_at = offset + 27 + count
+        end = body_at + sum(segments)
+        pages.append({"offset": offset, "header": bytearray(data[offset:body_at]), "body": data[body_at:end]})
+        offset = end
+    return pages
+
+
+def _ogg_crc(data: bytes) -> int:
+    crc = 0
+    for byte in data:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04C11DB7) if crc & 0x80000000 else crc << 1
+            crc &= 0xFFFFFFFF
+    return crc
+
+
+def test_equidistant_copies_with_other_audio_between_are_one_high_repeat(tmp_path):
+    # Página 5 (pacotes 150..199) copiada sobre as páginas 9 e 13: passo regular, áudio diferente entre elas.
+    pages = _ogg_pages((HEX / "gravacao_integra.opus").read_bytes())
+    source = pages[5]
+    for target in (9, 13):
+        page = pages[target]
+        assert page["header"][26] == source["header"][26]
+        page["header"][27:] = source["header"][27:]
+        page["body"] = source["body"]
+    out = bytearray()
+    first_packet = []
+    for n, page in enumerate(pages):
+        header = page["header"]
+        header[22:26] = b"\0\0\0\0"
+        header[22:26] = struct.pack("<I", _ogg_crc(bytes(header) + page["body"]))
+        if n in (5, 9, 13):
+            first_packet.append(len(out) + len(header))
+        out += header + page["body"]
+    path = tmp_path / "copia_equidistante.opus"
+    path.write_bytes(bytes(out))
+
+    payload = build_map(path, path.name)
+    assert [(f["code"], f["severity"]) for f in payload["findings"]] == [("OPUS_REPEAT", "high")]
+    repeat = payload["findings"][0]
+    starts = sorted(start for start, _length in repeat["ranges"])
+    assert starts == first_packet
+    assert repeat["data"]["pacotes"] == 50
+    assert not [f for f in payload["findings"] if f["code"] == "OPUS_PERIODIC"]
+
+
 def test_integra_has_no_repeat_and_silence_is_ignored():
     payload = build_map(HEX / "gravacao_integra.opus", "gravacao_integra.opus")
     assert not [item for item in payload["findings"] if item["code"] == "OPUS_REPEAT"]
