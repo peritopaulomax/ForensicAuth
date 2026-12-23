@@ -22,6 +22,8 @@ interface Props {
   overlay: OverlayCache | null;
   version: number;
   sel: [number, number];
+  /** Byte em que a seleção atual começou (não necessariamente o menor). */
+  anchor: () => number;
   nodeRanges: [number, number][];
   hasHit: (offset: number) => boolean;
   marks: Mark[];
@@ -48,6 +50,7 @@ export default function HexGrid(props: Props) {
     bytes,
     overlay,
     sel,
+    anchor: anchorOf,
     nodeRanges,
     hasHit,
     marks,
@@ -243,7 +246,7 @@ export default function HexGrid(props: Props) {
             if (o == null || e.button) return;
             e.preventDefault();
             (e.currentTarget as HTMLDivElement).focus({ preventScroll: true });
-            const anchor = e.shiftKey ? selA : o;
+            const anchor = e.shiftKey ? anchorOf() : o;
             drag.current = { anchor, start: o, last: o };
             onSelect(anchor, o, { extend: e.shiftKey, scroll: false });
           }}

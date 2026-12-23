@@ -105,6 +105,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
   const [sel, setSel] = useState<[number, number]>([0, 0]);
   const [cur, setCur] = useState(0);
   const anchorRef = useRef(0);
+  const anchorOf = useCallback(() => anchorRef.current, []);
   const headRef = useRef(0);
   const [node, setNode] = useState<HexNode | null>(null);
   const [path, setPath] = useState<PathItem[]>([]);
@@ -803,6 +804,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
                 overlay={overlay}
                 version={version}
                 sel={sel}
+                anchor={anchorOf}
                 nodeRanges={nodeRanges}
                 hasHit={hasHit}
                 marks={[]}
