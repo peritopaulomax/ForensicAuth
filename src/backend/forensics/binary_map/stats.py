@@ -74,6 +74,65 @@ def _shannon(data: bytes) -> float:
     return ent
 
 
+def profile_block(size: int, points: int = 2000) -> int:
+    block = 256
+    while block * points < size:
+        block *= 2
+    return block
+
+
+def random_reference(block: int) -> dict:
+    ref = RANDOM_REF.get(block)
+    if ref is not None:
+        return {"mean": ref[0], "stdev": ref[1], "approximate": False}
+    return {"mean": round(8 - 255 / (2 * block * math.log(2)), 3), "stdev": None, "approximate": True}
+
+
+def file_profile(src: ByteSource, points: int = 2000, report=None) -> dict:
+    """Entropia e histograma do arquivo inteiro, em até `points` blocos."""
+    import numpy as np
+
+    block = profile_block(src.size, points)
+    chunk = max(block, 4 * 1024 * 1024)
+    total = np.zeros(256, dtype=np.int64)
+    entropy: list[float] = []
+    pos = 0
+    while pos < src.size:
+        data = src.read(pos, min(chunk, src.size - pos))
+        if not data:
+            break
+        arr = np.frombuffer(data, dtype=np.uint8)
+        total += np.bincount(arr, minlength=256)
+        nblocks = -(-len(arr) // block)
+        idx = (np.arange(len(arr), dtype=np.int64) // block) * 256 + arr
+        counts = np.bincount(idx, minlength=nblocks * 256).reshape(nblocks, 256).astype(np.float64)
+        sizes = counts.sum(axis=1, keepdims=True)
+        p = np.divide(counts, sizes, out=np.zeros_like(counts), where=sizes > 0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ent = -(np.where(p > 0, p * np.log2(p), 0.0)).sum(axis=1)
+        entropy.extend(round(float(v), 4) for v in ent)
+        pos += len(data)
+        if report is not None:
+            report(pos / src.size if src.size else 1.0, f"{pos} de {src.size} bytes")
+    counts_list = [int(v) for v in total]
+    n = sum(counts_list)
+    expected = n / 256 if n else 0
+    return {
+        "file_size": src.size,
+        "block": block,
+        "random_reference": random_reference(block),
+        "entropy": entropy,
+        "histogram": {
+            "counts": counts_list,
+            "length": n,
+            "mean": (sum(i * c for i, c in enumerate(counts_list)) / n) if n else 0.0,
+            "chi_square_uniform": sum(((c - expected) ** 2) / expected for c in counts_list) if expected else 0.0,
+            "missing_count": sum(1 for c in counts_list if c == 0),
+            "classes": byte_classes(counts_list),
+        },
+    }
+
+
 def byte_classes(counts: list[int]) -> dict:
     nulls = counts[0]
     printable = sum(counts[i] for i in range(32, 127))

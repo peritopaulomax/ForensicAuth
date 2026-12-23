@@ -81,37 +81,70 @@ def identical_blocks(src: ByteSource, block: int = 64, limit: int = 100) -> list
     return found
 
 
-def structural_repeat(units: list[tuple[int, bytes]], minimum_run: int = 4) -> list[dict]:
-    """units: (offset, conteúdo). Silêncio (todos zero ou todos iguais curtos) é descartado."""
-    hashes = []
-    for offset, content in units:
-        if not content or content == bytes(len(content)) or len(set(content)) == 1:
-            hashes.append((offset, None, len(content)))
-        else:
-            hashes.append((offset, hashlib.sha256(content).hexdigest(), len(content)))
-    found = []
-    n = len(hashes)
-    for i in range(n):
-        if hashes[i][1] is None:
+REPEAT_MIN_BYTES = 4
+REPEAT_MIN_RUN = 4
+REPEAT_MAX_POSITIONS = 64
+REPEAT_FILTER = "silêncio e unidades de até 3 bytes excluídos; mínimo de 4 em sequência"
+
+
+def unit_key(content: bytes) -> dict:
+    """Assinatura da unidade. Unidade de até 3 bytes (silêncio) não inicia sequência."""
+    return {
+        "key": hashlib.blake2b(content, digest_size=16).digest(),
+        "eligible": len(content) >= REPEAT_MIN_BYTES,
+    }
+
+
+def structural_repeat(
+    units: list[dict],
+    minimum_run: int = REPEAT_MIN_RUN,
+    limit: int = 200,
+    report=None,
+) -> list[dict]:
+    """Sequências de pacotes ou quadros idênticos byte a byte.
+
+    units: dicts com key e eligible (de unit_key), offset, end, time, duration, node_id, na ordem do arquivo.
+    Cada sequência sai com os dois intervalos em bytes e em tempo.
+    """
+    positions: dict[bytes, list[int]] = {}
+    for index, item in enumerate(units):
+        key = item.get("key")
+        if item.get("eligible"):
+            bucket = positions.setdefault(key, [])
+            if len(bucket) < REPEAT_MAX_POSITIONS:
+                bucket.append(index)
+    seen: set[tuple[int, int]] = set()
+    total = len(units)
+    found: list[dict] = []
+    for i, item in enumerate(units):
+        if report is not None and i % 5000 == 0:
+            report(i / total if total else 1.0)
+        key = item.get("key")
+        if not item.get("eligible"):
             continue
-        for j in range(i + minimum_run, n):
+        for j in positions.get(key, []):
+            if j <= i or (i, j) in seen:
+                continue
             run = 0
-            while (
-                i + run < n
-                and j + run < n
-                and hashes[i + run][1]
-                and hashes[i + run][1] == hashes[j + run][1]
-            ):
+            while j + run < total and i + run < j and units[i + run]["key"] == units[j + run]["key"]:
+                seen.add((i + run, j + run))
                 run += 1
-            if run >= minimum_run:
-                found.append(
-                    {
-                        "count": run,
-                        "first": hashes[i][0],
-                        "second": hashes[j][0],
-                        "filter": "silêncio e unidade constante excluídos",
-                    }
-                )
-                if len(found) >= 50:
-                    return found
+            if run < minimum_run:
+                continue
+            first, first_end = units[i], units[i + run - 1]
+            second, second_end = units[j], units[j + run - 1]
+            span = (first_end.get("time") or 0) + (first_end.get("duration") or 0) - (first.get("time") or 0)
+            found.append(
+                {
+                    "count": run,
+                    "first_index": i,
+                    "second_index": j,
+                    "first": {"offset": first["offset"], "end": first_end["end"], "time": first.get("time"), "node_id": first.get("node_id")},
+                    "second": {"offset": second["offset"], "end": second_end["end"], "time": second.get("time"), "node_id": second.get("node_id")},
+                    "duration": round(span, 6),
+                    "filter": REPEAT_FILTER,
+                }
+            )
+            if len(found) >= limit:
+                return found
     return found

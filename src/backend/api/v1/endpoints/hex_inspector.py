@@ -2,22 +2,42 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
 from app.dependencies import get_current_user
-from forensics.binary_map.compare import compare_aligned, compare_bytes
+from forensics.binary_map import jobs
+from forensics.binary_map.compare import compare_aligned, compare_bytes, compare_structure, first_difference
 from forensics.binary_map.engine import build_and_store
 from forensics.binary_map.identify import identify
-from forensics.binary_map.index_store import children, index_path, meta, node_at, open_index
-from forensics.binary_map.patterns import constant_runs, identical_blocks, periodicity
+from forensics.binary_map.index_store import (
+    children,
+    count_children,
+    index_path,
+    meta,
+    node_at,
+    open_index,
+    overlay_fields,
+    path_to,
+    units_between,
+)
+from forensics.binary_map.patterns import (
+    REPEAT_FILTER,
+    constant_runs,
+    identical_blocks,
+    periodicity,
+    structural_repeat,
+    unit_key,
+)
 from forensics.binary_map.search import (
     SearchError,
     parse_hex_pattern,
@@ -26,9 +46,10 @@ from forensics.binary_map.search import (
     search_number,
     search_regex,
     search_text,
+    validate_regex,
 )
 from forensics.binary_map.source import ByteSource
-from forensics.binary_map.stats import byte_classes, entropy_blocks, histogram
+from forensics.binary_map.stats import byte_classes, entropy_blocks, file_profile, histogram
 from forensics.binary_map.templates.isolated import apply_template_isolated
 from forensics.binary_map.templates.ksy import KsyError, validate_ksy
 from forensics.binary_map import READER_BUNDLE_VERSION
@@ -110,7 +131,7 @@ class CompareBody(BaseModel):
 
 
 class PatternBody(BaseModel):
-    kind: str = "identical"
+    kind: str = "structural"
     block: int = 64
 
 
@@ -135,15 +156,37 @@ def _index_file(evidence) -> Path | None:
     return path if path.is_file() else None
 
 
+_CHANGED = "O arquivo mudou desde a verificação. Execute a verificação forense"
+_CHANGED_HEADERS = {"X-Hex-Reason": "file_changed"}
+IMMEDIATE_BYTES = 64 * 1024 * 1024
+
+
 def _ensure_intact(evidence, index_meta: dict | None = None) -> None:
     path = Path(evidence.file_path)
     if not path.is_file():
-        raise HTTPException(status_code=409, detail="O arquivo mudou desde a verificação. Execute a verificação forense")
+        raise HTTPException(status_code=409, detail=_CHANGED, headers=_CHANGED_HEADERS)
     if path.stat().st_size != int(evidence.file_size):
-        raise HTTPException(status_code=409, detail="O arquivo mudou desde a verificação. Execute a verificação forense")
+        raise HTTPException(status_code=409, detail=_CHANGED, headers=_CHANGED_HEADERS)
     if index_meta and index_meta.get("mtime") is not None:
         if abs(path.stat().st_mtime - float(index_meta["mtime"])) > 1e-3:
-            raise HTTPException(status_code=409, detail="O arquivo mudou desde a verificação. Execute a verificação forense")
+            raise HTTPException(status_code=409, detail=_CHANGED, headers=_CHANGED_HEADERS)
+
+
+def _job_response(job: jobs.Job, wait: float | None = None) -> JSONResponse | dict:
+    """Resposta imediata em até 5 s. Depois disso o job segue até o fim."""
+    jobs.manager.wait(job, jobs.IMMEDIATE_WAIT_S if wait is None else wait)
+    if job.status == "done":
+        return job.result
+    if job.status == "error":
+        raise HTTPException(status_code=422, detail=job.error or "Falha no job")
+    return JSONResponse(status_code=202, content={"job": job.public()})
+
+
+def _submit(kind: str, evidence, user: User, work) -> jobs.Job:
+    try:
+        return jobs.manager.submit(kind, str(user.id), str(evidence.id), work)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
 
 
 def _require_index(evidence):
@@ -164,7 +207,8 @@ def info(evidence_id: uuid.UUID, db: Session = Depends(get_db), user: User = Dep
     with ByteSource(evidence.file_path) as src:
         detected = identify(src, evidence.original_filename)
     index = _index_file(evidence)
-    return {
+    case = db.query(Case).filter(Case.id == evidence.case_id).first()
+    out = {
         "evidence_id": str(evidence.id),
         "filename": evidence.original_filename,
         "file_size": evidence.file_size,
@@ -172,7 +216,28 @@ def info(evidence_id: uuid.UUID, db: Session = Depends(get_db), user: User = Dep
         "format": detected["format"],
         "index_ready": index is not None,
         "readonly": True,
+        "case_closed": bool(case and case.status in ("fechado", "fechamento_pendente")),
+        "reader_version": READER_BUNDLE_VERSION,
     }
+    if index is not None:
+        conn = open_index(index)
+        try:
+            index_meta = meta(conn)
+            _ensure_intact(evidence, index_meta)
+            out.update(
+                {
+                    "summary": index_meta.get("summary") or {},
+                    "coverage_summary": index_meta.get("coverage_summary"),
+                    "partial": index_meta.get("partial"),
+                    "stop_reason": index_meta.get("stop_reason"),
+                    "reader": index_meta.get("reader"),
+                    "findings_count": conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0],
+                    "has_units": conn.execute("SELECT 1 FROM units LIMIT 1").fetchone() is not None,
+                }
+            )
+        finally:
+            conn.close()
+    return out
 
 
 @router.get("/{evidence_id}/bytes")
@@ -214,7 +279,15 @@ def nodes(
     evidence = _evidence(db, evidence_id, user)
     conn, _info = _require_index(evidence)
     try:
-        return {"nodes": children(conn, parent, cursor, limit)}
+        items = children(conn, parent, cursor, limit)
+        total = count_children(conn, parent)
+        next_cursor = cursor + len(items)
+        return {
+            "nodes": items,
+            "total": total,
+            "cursor": cursor,
+            "next_cursor": next_cursor if next_cursor < total else None,
+        }
     finally:
         conn.close()
 
@@ -226,7 +299,8 @@ def nodes_at(evidence_id: uuid.UUID, offset: int, db: Session = Depends(get_db),
         raise HTTPException(status_code=416, detail="Posição fora do arquivo")
     conn, _info = _require_index(evidence)
     try:
-        return {"path": node_at(conn, offset)}
+        hits = node_at(conn, offset)
+        return {"offset": offset, "nodes": hits, "path": path_to(conn, hits[0]) if hits else []}
     finally:
         conn.close()
 
@@ -247,7 +321,6 @@ def findings(evidence_id: uuid.UUID, db: Session = Depends(get_db), user: User =
     evidence = _evidence(db, evidence_id, user)
     conn, _info = _require_index(evidence)
     try:
-        import json
         rows = conn.execute("SELECT payload FROM findings ORDER BY idx").fetchall()
         return {"findings": [json.loads(row["payload"]) for row in rows]}
     finally:
@@ -263,12 +336,12 @@ def overlay(
     user: User = Depends(get_current_user),
 ):
     evidence = _evidence(db, evidence_id, user)
-    if length > 4096:
+    if length < 1 or length > 65536 or offset < 0:
         raise HTTPException(status_code=422, detail="Trecho maior que o permitido")
     conn, _info = _require_index(evidence)
     try:
-        path = node_at(conn, offset)
-        return {"offset": offset, "length": length, "fields": path[:20]}
+        fields, truncated = overlay_fields(conn, offset, offset + length)
+        return {"offset": offset, "length": length, "fields": fields, "truncated": truncated}
     finally:
         conn.close()
 
@@ -279,23 +352,46 @@ def stats(
     offset: int = 0,
     length: int | None = None,
     block: int = 4096,
+    points: int = Query(2000, ge=10, le=2000),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    """Sem `length`: arquivo inteiro, por job, em até 2.000 pontos. Com `length`: só o trecho."""
     evidence = _evidence(db, evidence_id, user)
     _ensure_intact(evidence)
-    span = evidence.file_size - offset if length is None else length
-    if span > 64 * 1024 * 1024 and length is not None:
-        raise HTTPException(status_code=422, detail="Seleção maior que 64 MB exige job")
-    # estatística do arquivo inteiro pode ser pedida; para 5 GB o job é o caminho.
-    # Aqui limitamos a 64 MB sob demanda, como a spec.
-    span = min(span, 64 * 1024 * 1024)
-    with ByteSource(evidence.file_path) as src:
-        hist = histogram(src, offset, span)
-        ent = entropy_blocks(src, offset, min(span, 1024 * 1024), block)
-    hist["classes"] = byte_classes(hist["counts"])
-    return {"histogram": hist, "entropy": ent, "partial": span < (evidence.file_size - offset)}
+    if length is not None:
+        if offset < 0 or length < 1 or offset >= evidence.file_size:
+            raise HTTPException(status_code=416, detail="Posição fora do arquivo")
+        span = min(length, evidence.file_size - offset)
+        if span > IMMEDIATE_BYTES:
+            raise HTTPException(status_code=422, detail="Seleção maior que 64 MB: use a estatística do arquivo inteiro")
+        with ByteSource(evidence.file_path) as src:
+            hist = histogram(src, offset, span)
+            ent = entropy_blocks(src, offset, span, block)
+        hist["classes"] = byte_classes(hist["counts"])
+        return {"scope": "selection", "histogram": hist, "entropy": ent, "partial": False}
+    cache = _profile_cache(evidence, points)
+    if cache.is_file():
+        return json.loads(cache.read_text(encoding="utf-8"))
+    file_path = evidence.file_path
 
+    def work(job: jobs.Job) -> dict:
+        with ByteSource(file_path) as src:
+            result = file_profile(src, points, report=lambda p, m="": job.report(p, m))
+        result["scope"] = "file"
+        result["partial"] = False
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result), encoding="utf-8")
+        tmp.replace(cache)
+        return result
+
+    return _job_response(_submit("stats", evidence, user, work))
+
+
+def _profile_cache(evidence, points: int) -> Path:
+    root = Path(get_settings().RESULTS_DIR) / "hex-index" / str(evidence.id) / evidence.sha256
+    return root / f"profile-{points}.json"
 
 @router.get("/{evidence_id}/values")
 def values(evidence_id: uuid.UUID, offset: int = 0, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -309,32 +405,125 @@ def values(evidence_id: uuid.UUID, offset: int = 0, db: Session = Depends(get_db
 
 @router.post("/{evidence_id}/search")
 def search(evidence_id: uuid.UUID, body: SearchBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Busca no trecho pedido. O que não cabe em 5 s continua como job até o fim."""
     evidence = _evidence(db, evidence_id, user)
     _ensure_intact(evidence)
+    if body.offset < 0 or body.offset > evidence.file_size:
+        raise HTTPException(status_code=416, detail="Posição fora do arquivo")
     length = body.length if body.length is not None else evidence.file_size - body.offset
+    length = max(0, min(length, evidence.file_size - body.offset))
+    if body.mode == "structural":
+        try:
+            return _structural(evidence, body.pattern)
+        except SearchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if body.mode == "field":
+        return _field_search(evidence, body.pattern)
     try:
-        with ByteSource(evidence.file_path) as src:
-            if body.mode == "hex":
-                return search_bytes(src, parse_hex_pattern(body.pattern), body.offset, length)
-            if body.mode == "text":
-                return search_text(src, body.pattern, body.encoding, body.offset, length, body.ignore_case)
-            if body.mode == "regex":
-                return search_regex(src, body.pattern, body.offset, length)
-            if body.mode == "number":
-                raw = body.value
-                if raw is None:
-                    text = body.pattern.strip().lower()
-                    try:
-                        raw = int(text, 16) if text.startswith("0x") else int(text, 10)
-                    except ValueError as exc:
-                        raise SearchError("número inválido") from exc
-                return search_number(src, raw, body.width, body.endian, body.offset, length)
-            if body.mode == "structural":
-                return _structural(evidence, body.pattern)
+        runner = _search_runner(body)
     except SearchError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    raise HTTPException(status_code=422, detail="modo de busca desconhecido")
+    file_path = evidence.file_path
+    start, end = body.offset, body.offset + length
 
+    def work(job: jobs.Job) -> dict:
+        hits: list = []
+        pos = start
+        window = 64 * 1024 * 1024
+        overlap = 4096
+        with ByteSource(file_path) as src:
+            while pos < end and len(hits) < SEARCH_CAP:
+                stop = min(end, pos + window)
+                part = runner(src, pos, min(end, stop + overlap) - pos, SEARCH_CAP - len(hits))
+                for hit in part["hits"]:
+                    at = hit["offset"] if isinstance(hit, dict) else hit
+                    if at >= stop:
+                        continue
+                    last = hits[-1]["offset"] if hits and isinstance(hits[-1], dict) else (hits[-1] if hits else -1)
+                    if at > last:
+                        hits.append(hit)
+                pos = stop
+                job.report((pos - start) / max(1, end - start), f"{pos - start} de {end - start} bytes", {"hits": hits[:500], "count": len(hits)})
+        return {"hits": hits, "count": len(hits), "partial": len(hits) >= SEARCH_CAP, "cap": SEARCH_CAP, "scanned_until": pos}
+
+    return _job_response(_submit("search", evidence, user, work))
+
+
+SEARCH_CAP = 10_000
+
+
+def _search_runner(body: SearchBody):
+    """Valida o padrão agora e devolve a função que busca um trecho sem teto de tempo."""
+    forever = float("inf")
+    if body.mode == "hex":
+        pattern = parse_hex_pattern(body.pattern)
+        return lambda src, off, n, cap: search_bytes(src, pattern, off, n, cap, forever)
+    if body.mode == "text":
+        if not body.pattern:
+            raise SearchError("padrão vazio")
+        try:
+            body.pattern.encode(body.encoding)
+        except (LookupError, UnicodeEncodeError) as exc:
+            raise SearchError("texto não pode ser codificado nesta codificação") from exc
+        return lambda src, off, n, cap: search_text(src, body.pattern, body.encoding, off, n, body.ignore_case, cap, forever)
+    if body.mode == "regex":
+        validate_regex(body.pattern)
+        return lambda src, off, n, cap: search_regex(src, body.pattern, off, n, cap, forever)
+    if body.mode == "number":
+        raw = body.value
+        if raw is None:
+            text = body.pattern.strip().lower().replace(".", "")
+            try:
+                raw = int(text, 16) if text.startswith("0x") else int(text, 10)
+            except ValueError as exc:
+                raise SearchError("número inválido") from exc
+        width = body.width
+        if body.width == 0:
+            width = 2 if 0 <= raw < 65536 else 4
+        endians = ("little", "big") if body.endian == "both" else (body.endian,)
+        for endian in endians:
+            search_number(_EmptySource(), raw, width, endian, 0, 0)
+
+        def run(src, off, n, cap):
+            merged: list[int] = []
+            for endian in endians:
+                merged.extend(search_number(src, raw, width, endian, off, n, cap, forever)["hits"])
+            merged = sorted(set(merged))[:cap]
+            return {"hits": merged}
+
+        return run
+    raise SearchError("modo de busca desconhecido")
+
+
+class _EmptySource:
+    size = 0
+
+    def read(self, offset: int, length: int) -> bytes:
+        return b""
+
+
+def _field_search(evidence, text: str) -> dict:
+    needle = text.strip().lower()
+    if not needle:
+        raise HTTPException(status_code=422, detail="padrão vazio")
+    conn, _info = _require_index(evidence)
+    try:
+        like = "%" + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        rows = conn.execute(
+            "SELECT * FROM nodes WHERE parent_id IS NOT NULL AND view = 'file' AND "
+            "(lower(label || ' ' || display) LIKE ? ESCAPE '\\') ORDER BY id LIMIT ?",
+            (like, SEARCH_CAP + 1),
+        ).fetchall()
+        hits = []
+        for row in rows[:SEARCH_CAP]:
+            ranges = json.loads(row["ranges"])
+            if not ranges:
+                continue
+            hits.append({"offset": ranges[0][0], "length": ranges[-1][0] + ranges[-1][1] - ranges[0][0], "node_id": row["id"], "name": row["label"], "display": row["display"]})
+        hits.sort(key=lambda item: (item["offset"], item["node_id"]))
+        return {"hits": hits, "count": len(hits), "partial": len(rows) > SEARCH_CAP, "cap": SEARCH_CAP}
+    finally:
+        conn.close()
 
 def _structural(evidence, pattern: str) -> dict:
     path, op, value = parse_structural(pattern)
@@ -394,13 +583,65 @@ def dates(evidence_id: uuid.UUID, body: DateBody, db: Session = Depends(get_db),
 def patterns(evidence_id: uuid.UUID, body: PatternBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     evidence = _evidence(db, evidence_id, user)
     _ensure_intact(evidence)
-    with ByteSource(evidence.file_path) as src:
-        if body.kind == "constant":
-            return {"runs": constant_runs(src)}
-        if body.kind == "periodicity":
-            return periodicity(src, 0, min(src.size, 1024 * 1024))
-        return {"blocks": identical_blocks(src, block=body.block)}
+    file_path = evidence.file_path
+    if body.kind == "structural":
+        index = _index_file(evidence)
+        if index is None:
+            raise HTTPException(status_code=202, detail="Estrutura em preparação")
 
+        def structural(job: jobs.Job) -> dict:
+            return _structural_repeats(index, file_path, job)
+
+        return _job_response(_submit("patterns", evidence, user, structural))
+    if body.kind not in ("constant", "periodicity", "identical"):
+        raise HTTPException(status_code=422, detail="tipo de padrão desconhecido")
+    block = max(4, min(body.block, 4096))
+
+    def raw(job: jobs.Job) -> dict:
+        with ByteSource(file_path) as src:
+            if body.kind == "constant":
+                return {"kind": "constant", "runs": constant_runs(src)}
+            if body.kind == "periodicity":
+                return {"kind": "periodicity", **periodicity(src, 0, min(src.size, 1024 * 1024))}
+            return {"kind": "identical", "blocks": identical_blocks(src, block=block)}
+
+    return _job_response(_submit("patterns", evidence, user, raw))
+
+
+def _structural_repeats(index: Path, file_path: str, job: jobs.Job) -> dict:
+    """Pacotes ou quadros idênticos em sequência, pelas unidades do leitor."""
+    conn = open_index(index)
+    try:
+        index_meta = meta(conn)
+        rows = conn.execute(
+            "SELECT u.offset, u.size, u.time, u.duration, u.node_id, u.kind, n.ranges FROM units u "
+            "LEFT JOIN nodes n ON n.id = u.node_id ORDER BY u.idx"
+        ).fetchall()
+    finally:
+        conn.close()
+    units = []
+    with ByteSource(file_path) as src:
+        for i, row in enumerate(rows):
+            ranges = json.loads(row["ranges"]) if row["ranges"] else [[row["offset"], row["size"]]]
+            content = b"".join(src.read(off, size) for off, size in ranges)
+            units.append(
+                {
+                    "offset": ranges[0][0],
+                    "end": ranges[-1][0] + ranges[-1][1],
+                    "time": row["time"],
+                    "duration": row["duration"],
+                    "node_id": row["node_id"],
+                    **unit_key(content),
+                }
+            )
+            if i % 5000 == 0:
+                job.report(0.8 * i / max(1, len(rows)), f"{i} de {len(rows)} unidades lidas")
+    repeats = structural_repeat(units, report=lambda p: job.report(0.8 + 0.2 * p))
+    label = (index_meta.get("summary") or {}).get("unit_label") or "unidades"
+    for rep in repeats:
+        for side in ("first", "second"):
+            rep[side]["ranges"] = [[rep[side]["offset"], rep[side]["end"] - rep[side]["offset"]]]
+    return {"kind": "structural", "units": len(units), "unit_label": label, "repeats": repeats, "filter": REPEAT_FILTER}
 
 @router.post("/{evidence_id}/compare")
 def compare(evidence_id: uuid.UUID, body: CompareBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -408,44 +649,159 @@ def compare(evidence_id: uuid.UUID, body: CompareBody, db: Session = Depends(get
     _ensure_intact(evidence)
     if len(body.reference_ids) > 10:
         raise HTTPException(status_code=422, detail="A comparação aceita no máximo 10 padrões")
-    results = []
-    with ByteSource(evidence.file_path) as questioned:
-        for ref_id in body.reference_ids:
-            ref = _evidence(db, ref_id, user)
-            _ensure_intact(ref)
-            with ByteSource(ref.file_path) as reference:
-                if body.mode == "bytes":
-                    results.append({"reference_id": str(ref_id), "result": compare_bytes(questioned, reference)})
+    if body.mode not in ("structure", "bytes", "aligned"):
+        raise HTTPException(status_code=422, detail="modo de comparação desconhecido")
+    refs = []
+    for ref_id in body.reference_ids:
+        ref = _evidence(db, ref_id, user)
+        _ensure_intact(ref)
+        refs.append((str(ref.id), ref.file_path, ref.original_filename, ref.sha256))
+    mine = (str(evidence.id), evidence.file_path, evidence.original_filename, evidence.sha256)
+    results_dir = get_settings().RESULTS_DIR
+    mode = body.mode
+
+    def work(job: jobs.Job) -> dict:
+        out = []
+        for n, ref in enumerate(refs):
+            ref_id, ref_path, ref_name, _sha = ref
+            job.report(n / len(refs), f"padrão {n + 1} de {len(refs)}")
+            with ByteSource(mine[1]) as questioned, ByteSource(ref_path) as reference:
+                first = first_difference(questioned, reference)
+                if mode == "bytes":
+                    result = compare_bytes(questioned, reference)
+                elif mode == "aligned":
+                    result = compare_aligned(questioned, reference)
                 else:
-                    results.append({"reference_id": str(ref_id), "result": compare_aligned(questioned, reference)})
-    return {"comparisons": results}
+                    left = _ensure_index(mine, results_dir)
+                    right = _ensure_index(ref, results_dir)
+                    a_conn, b_conn = open_index(left), open_index(right)
+                    try:
+                        result = compare_structure(a_conn, meta(a_conn), b_conn, meta(b_conn))
+                    finally:
+                        a_conn.close()
+                        b_conn.close()
+            result["first_difference"] = first
+            out.append({"reference_id": ref_id, "reference_name": ref_name, "result": result})
+        return {"comparisons": out}
+
+    return _job_response(_submit("compare", evidence, user, work))
+
+
+def _ensure_index(item: tuple[str, str, str, str], results_dir) -> Path:
+    evidence_id, file_path, filename, sha256 = item
+    with ByteSource(file_path) as src:
+        detected = identify(src, filename)
+    path = index_path(results_dir, evidence_id, sha256, detected["format"])
+    if path.is_file():
+        return path
+    return Path(build_and_store(file_path, results_dir, evidence_id, filename)["index_path"])
 
 
 @router.get("/{evidence_id}/time")
 def time_map(
     evidence_id: uuid.UUID,
+    start: float | None = None,
+    end: float | None = None,
+    max_points: int = Query(2000, ge=10, le=5000),
     seconds: float | None = None,
     offset: int | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    """Pacotes ou quadros por faixa de tempo. Arquivo longo é reduzido por faixa."""
     evidence = _evidence(db, evidence_id, user)
-    conn, _info = _require_index(evidence)
+    conn, info_meta = _require_index(evidence)
     try:
-        rows = conn.execute("SELECT offset, seconds, precision FROM times ORDER BY seconds").fetchall()
-        marks = [dict(row) for row in rows]
-        if not marks:
-            return {"marks": [], "precision": "este formato não tem mapa de tempo neste leitor"}
+        summary = info_meta.get("summary") or {}
+        label = summary.get("unit_label") or "unidade"
+        total = conn.execute("SELECT COUNT(*) FROM units").fetchone()[0]
+        if total == 0:
+            return {"units": [], "total": 0, "precision": "este formato não tem mapa de tempo neste leitor"}
         if seconds is not None:
-            chosen = min(marks, key=lambda item: abs(item["seconds"] - seconds))
-            return {"match": chosen, "precision": chosen["precision"]}
+            row = conn.execute(
+                "SELECT * FROM units WHERE time <= ? ORDER BY time DESC LIMIT 1", (seconds,)
+            ).fetchone() or conn.execute("SELECT * FROM units ORDER BY time LIMIT 1").fetchone()
+            return {"match": _unit(row), "precision": f"a do {label}"}
         if offset is not None:
-            chosen = min(marks, key=lambda item: abs(item["offset"] - offset))
-            return {"match": chosen, "precision": chosen["precision"]}
-        return {"marks": marks[:500]}
+            row = conn.execute(
+                "SELECT * FROM units WHERE offset <= ? ORDER BY offset DESC LIMIT 1", (offset,)
+            ).fetchone()
+            hit = row is not None and row["offset"] <= offset < row["offset"] + row["size"]
+            return {"match": _unit(row) if hit else None, "precision": f"a do {label}"}
+        rows = units_between(conn, start, end)
+        bucket = max(1, -(-len(rows) // max_points))
+        units = []
+        for i in range(0, len(rows), bucket):
+            group = rows[i : i + bucket]
+            head, tail = group[0], group[-1]
+            units.append(
+                {
+                    "time": head["time"],
+                    "duration": tail["time"] + tail["duration"] - head["time"],
+                    "offset": head["offset"],
+                    "size": max(row["size"] for row in group),
+                    "bytes": sum(row["size"] for row in group),
+                    "count": len(group),
+                    "node_id": head["node_id"],
+                }
+            )
+        last = conn.execute("SELECT MAX(time + duration) FROM units").fetchone()[0]
+        return {
+            "units": units,
+            "total": total,
+            "in_range": len(rows),
+            "bucket": bucket,
+            "reduced": bucket > 1,
+            "unit_label": label,
+            "duration": last,
+            "precision": f"a do {label}",
+            "finding_spans": _finding_spans(conn),
+        }
     finally:
         conn.close()
 
+
+def _unit(row) -> dict | None:
+    if row is None:
+        return None
+    return {k: row[k] for k in ("offset", "size", "time", "duration", "node_id", "kind")}
+
+
+def _finding_spans(conn) -> list[dict]:
+    """Faixa de tempo de cada achado, pelas unidades que ele toca."""
+    biggest = conn.execute("SELECT MAX(size) FROM units").fetchone()[0] or 0
+    out = []
+    rows = conn.execute("SELECT payload FROM findings ORDER BY idx LIMIT 500").fetchall()
+    for row in rows:
+        item = json.loads(row["payload"])
+        for lo, size in item.get("ranges") or []:
+            hit = conn.execute(
+                "SELECT MIN(time), MAX(time + duration) FROM units WHERE offset < ? AND offset >= ? AND offset + size > ?",
+                (lo + size, lo - biggest, lo),
+            ).fetchone()
+            if hit and hit[0] is not None:
+                out.append({"code": item["code"], "severity": item["severity"], "start": hit[0], "end": hit[1], "offset": lo})
+    return out
+
+
+@router.get("/{evidence_id}/jobs/{job_id}")
+def job_status(evidence_id: uuid.UUID, job_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    evidence = _evidence(db, evidence_id, user)
+    job = jobs.manager.get(job_id, str(user.id), str(evidence.id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job não encontrado")
+    return job.public()
+
+
+@router.delete("/{evidence_id}/jobs/{job_id}")
+def job_cancel(evidence_id: uuid.UUID, job_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    evidence = _evidence(db, evidence_id, user)
+    job = jobs.manager.get(job_id, str(user.id), str(evidence.id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job não encontrado")
+    jobs.manager.cancel(job)
+    jobs.manager.wait(job, 2.0)
+    return job.public()
 
 @router.get("/{evidence_id}/annotations")
 def annotations(evidence_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):

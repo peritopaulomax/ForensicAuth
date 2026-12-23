@@ -78,6 +78,7 @@ def search_bytes(
     overlap = max(1, len(pattern) - 1)
     carry = b""
     carry_at = offset
+    anchor_at, anchor = _anchor(pattern)
     started = time.monotonic()
     timed_out = False
     while pos < end and len(hits) < limit:
@@ -87,14 +88,13 @@ def search_bytes(
         chunk = src.read(pos, min(1024 * 1024, end - pos))
         buf = carry + chunk
         base = carry_at
-        for i in range(0, len(buf) - len(pattern) + 1):
-            if _match(buf, i, pattern):
-                absolute = base + i
-                if absolute >= offset and absolute + len(pattern) <= end:
-                    if not hits or hits[-1] != absolute:
-                        hits.append(absolute)
-                        if len(hits) >= limit:
-                            break
+        for i in _candidates(buf, pattern, anchor_at, anchor):
+            absolute = base + i
+            if absolute >= offset and absolute + len(pattern) <= end:
+                if not hits or hits[-1] < absolute:
+                    hits.append(absolute)
+                    if len(hits) >= limit:
+                        break
         carry = buf[-overlap:] if len(buf) > overlap else buf
         carry_at = base + len(buf) - len(carry)
         pos += len(chunk)
@@ -109,6 +109,39 @@ def search_bytes(
         "timeout_s": timeout,
         "scanned_until": pos,
     }
+
+
+def _anchor(pattern: list) -> tuple[int, bytes]:
+    """Maior trecho sem curinga, para localizar candidatos com bytes.find."""
+    best_at, best_len = 0, 0
+    run_at, run_len = 0, 0
+    for j, item in enumerate(pattern):
+        if isinstance(item, int):
+            if run_len == 0:
+                run_at = j
+            run_len += 1
+            if run_len > best_len:
+                best_at, best_len = run_at, run_len
+        else:
+            run_len = 0
+    return best_at, bytes(pattern[best_at : best_at + best_len])
+
+
+def _candidates(buf: bytes, pattern: list, anchor_at: int, anchor: bytes):
+    last = len(buf) - len(pattern)
+    if not anchor:
+        for i in range(0, last + 1):
+            if _match(buf, i, pattern):
+                yield i
+        return
+    found = buf.find(anchor, anchor_at)
+    while found >= 0:
+        i = found - anchor_at
+        if i > last:
+            return
+        if _match(buf, i, pattern):
+            yield i
+        found = buf.find(anchor, found + 1)
 
 
 def _match(buf: bytes, index: int, pattern: list) -> bool:
@@ -128,17 +161,31 @@ def _match(buf: bytes, index: int, pattern: list) -> bool:
     return True
 
 
-def search_text(src: ByteSource, text: str, encoding: str, offset: int, length: int, ignore_case: bool) -> dict:
-    needle = text.encode(encoding)
-    hay_limit = length
+def search_text(
+    src: ByteSource,
+    text: str,
+    encoding: str,
+    offset: int,
+    length: int,
+    ignore_case: bool,
+    limit: int = LIST_CAP,
+    timeout: float = SEARCH_TIMEOUT_S,
+) -> dict:
+    try:
+        needle = text.encode(encoding)
+    except (LookupError, UnicodeEncodeError) as exc:
+        raise SearchError("texto não pode ser codificado nesta codificação") from exc
+    if not needle:
+        raise SearchError("padrão vazio")
     if ignore_case and encoding.lower() in ("ascii", "latin-1", "utf-8", "windows-1252"):
         # busca simples por blocos, comparando em minúsculas só para ASCII
-        return _search_ascii_ci(src, text, offset, hay_limit)
-    pattern = list(needle)
-    return search_bytes(src, pattern, offset, hay_limit)
+        return _search_ascii_ci(src, text, offset, length, limit, timeout)
+    return search_bytes(src, list(needle), offset, length, limit, timeout)
 
 
-def _search_ascii_ci(src: ByteSource, text: str, offset: int, length: int) -> dict:
+def _search_ascii_ci(
+    src: ByteSource, text: str, offset: int, length: int, limit: int = LIST_CAP, timeout: float = SEARCH_TIMEOUT_S
+) -> dict:
     needle = text.lower().encode("ascii", "ignore")
     hits = []
     end = min(src.size, offset + length)
@@ -148,8 +195,8 @@ def _search_ascii_ci(src: ByteSource, text: str, offset: int, length: int) -> di
     overlap = max(1, len(needle) - 1)
     started = time.monotonic()
     timed_out = False
-    while pos < end and len(hits) < LIST_CAP:
-        if time.monotonic() - started >= SEARCH_TIMEOUT_S:
+    while pos < end and len(hits) < limit:
+        if time.monotonic() - started >= timeout:
             timed_out = True
             break
         chunk = src.read(pos, min(1024 * 1024, end - pos))
@@ -161,10 +208,10 @@ def _search_ascii_ci(src: ByteSource, text: str, offset: int, length: int) -> di
             if found < 0:
                 break
             absolute = base + found
-            if absolute >= offset:
+            if absolute >= offset and absolute + len(needle) <= end and (not hits or hits[-1] < absolute):
                 hits.append(absolute)
             start = found + 1
-            if len(hits) >= LIST_CAP:
+            if len(hits) >= limit:
                 break
         carry = (carry + chunk)[-overlap:]
         carry_at = pos + len(chunk) - len(carry)
@@ -174,13 +221,23 @@ def _search_ascii_ci(src: ByteSource, text: str, offset: int, length: int) -> di
     return {
         "hits": hits,
         "count": len(hits),
-        "partial": len(hits) >= LIST_CAP or timed_out or pos < end,
-        "cap": LIST_CAP,
-        "timeout_s": SEARCH_TIMEOUT_S,
+        "partial": len(hits) >= limit or timed_out or pos < end,
+        "cap": limit,
+        "timeout_s": timeout,
+        "scanned_until": pos,
     }
 
 
-def search_number(src: ByteSource, value: int, width: int, endian: str, offset: int, length: int) -> dict:
+def search_number(
+    src: ByteSource,
+    value: int,
+    width: int,
+    endian: str,
+    offset: int,
+    length: int,
+    limit: int = LIST_CAP,
+    timeout: float = SEARCH_TIMEOUT_S,
+) -> dict:
     if width not in (1, 2, 3, 4, 8):
         raise SearchError("largura de número fora da lista")
     if endian not in ("little", "big"):
@@ -189,7 +246,7 @@ def search_number(src: ByteSource, value: int, width: int, endian: str, offset: 
         needle = int(value).to_bytes(width, endian, signed=value < 0)
     except OverflowError as exc:
         raise SearchError("número não cabe na largura pedida") from exc
-    return search_bytes(src, list(needle), offset, length)
+    return search_bytes(src, list(needle), offset, length, limit, timeout)
 
 
 STRUCTURAL = re.compile(
@@ -212,7 +269,9 @@ def parse_structural(pattern: str) -> tuple[str, str, str]:
     return path, op, raw.strip('"')
 
 
-def search_regex(src: ByteSource, pattern: str, offset: int, length: int) -> dict:
+def search_regex(
+    src: ByteSource, pattern: str, offset: int, length: int, limit: int = LIST_CAP, timeout: float = SEARCH_TIMEOUT_S
+) -> dict:
     validate_regex(pattern)
     compiled = re.compile(pattern.encode("latin-1"))
     hits = []
@@ -222,8 +281,8 @@ def search_regex(src: ByteSource, pattern: str, offset: int, length: int) -> dic
     carry_at = offset
     started = time.monotonic()
     timed_out = False
-    while pos < end and len(hits) < LIST_CAP:
-        if time.monotonic() - started >= SEARCH_TIMEOUT_S:
+    while pos < end and len(hits) < limit:
+        if time.monotonic() - started >= timeout:
             timed_out = True
             break
         chunk = src.read(pos, min(1024 * 1024, end - pos))
@@ -231,9 +290,9 @@ def search_regex(src: ByteSource, pattern: str, offset: int, length: int) -> dic
         base = carry_at
         for match in compiled.finditer(buf):
             absolute = base + match.start()
-            if absolute >= offset:
+            if absolute >= offset and (not hits or hits[-1]["offset"] < absolute):
                 hits.append({"offset": absolute, "length": match.end() - match.start()})
-            if len(hits) >= LIST_CAP:
+            if len(hits) >= limit:
                 break
         carry = buf[-64:]
         carry_at = base + len(buf) - len(carry)
@@ -243,7 +302,8 @@ def search_regex(src: ByteSource, pattern: str, offset: int, length: int) -> dic
     return {
         "hits": hits,
         "count": len(hits),
-        "partial": len(hits) >= LIST_CAP or timed_out or pos < end,
-        "cap": LIST_CAP,
-        "timeout_s": SEARCH_TIMEOUT_S,
+        "partial": len(hits) >= limit or timed_out or pos < end,
+        "cap": limit,
+        "timeout_s": timeout,
+        "scanned_until": pos,
     }

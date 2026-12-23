@@ -6,12 +6,12 @@ A varredura e a ressincronização são as do parser da spec 16
 
 from __future__ import annotations
 
-import hashlib
 import struct
 
 from forensics.audio.opus_parser import OggOpusAnalyzer, opus_packet_samples
 from forensics.binary_map.builder import MapBuilder
 from forensics.binary_map.fmt import clock, dec, hex_upper, num
+from forensics.binary_map.patterns import structural_repeat, unit_key
 from forensics.binary_map.source import ByteSource
 
 SPEC_PAGE = "RFC 3533, seção 6"
@@ -21,9 +21,6 @@ SPEC_TAGS = "RFC 7845, seção 5.2"
 SPEC_TOC = "RFC 6716, seção 3.1"
 
 BANDWIDTHS = ("Narrowband", "Mediumband", "Wideband", "Super-wideband", "Fullband")
-REPEAT_MIN_RUN = 4
-REPEAT_MIN_BYTES = 4
-REPEAT_MAX_POSITIONS = 64
 
 
 def toc_info(byte: int) -> dict:
@@ -440,7 +437,7 @@ def _emit_packet(src: ByteSource, builder: MapBuilder, page_id: int, ranges: lis
             "time": start,
             "duration": duration,
             "node_id": pkt_id,
-            "key": hashlib.blake2b(raw, digest_size=16).digest(),
+            **unit_key(raw),
         }
     )
     builder.add_unit(ranges[0][0], pkt.size, start, duration, pkt_id, "pacote")
@@ -614,48 +611,26 @@ def _structure_findings(analyzer: OggOpusAnalyzer, builder: MapBuilder, page_nod
 
 def _repeat_findings(builder: MapBuilder, audio: list[dict]) -> None:
     """Pacotes seguidos idênticos byte a byte. Silêncio (até 3 bytes) fica de fora."""
-    positions: dict[bytes, list[int]] = {}
-    for item in audio:
-        if item["size"] >= REPEAT_MIN_BYTES:
-            bucket = positions.setdefault(item["key"], [])
-            if len(bucket) < REPEAT_MAX_POSITIONS:
-                bucket.append(item["index"])
-    seen: set[tuple[int, int]] = set()
-    total = len(audio)
-    for item in audio:
-        i = item["index"]
-        if item["size"] < REPEAT_MIN_BYTES:
-            continue
-        for j in positions.get(item["key"], []):
-            if j <= i or (i, j) in seen:
-                continue
-            run = 0
-            while j + run < total and i + run < j and audio[i + run]["key"] == audio[j + run]["key"]:
-                seen.add((i + run, j + run))
-                run += 1
-            if run < REPEAT_MIN_RUN:
-                continue
-            first, first_end = audio[i], audio[i + run - 1]
-            second, second_end = audio[j], audio[j + run - 1]
-            span = first_end["time"] + first_end["duration"] - first["time"]
-            builder.finding(
-                "OPUS_REPEAT",
-                "high",
-                f"{run} pacotes seguidos são idênticos em {clock(first['time'])} e {clock(second['time'])}",
-                [
-                    [second["offset"], second_end["end"] - second["offset"]],
-                    [first["offset"], first_end["end"] - first["offset"]],
-                ],
-                causes=["cópia de trecho sem recodificação", "conteúdo digital repetido. Silêncio já foi excluído"],
-                node_id=second["node_id"],
-                data={
-                    "pacotes": run,
-                    "primeiro_offset": first["offset"],
-                    "segundo_offset": second["offset"],
-                    "primeiro_fim": first_end["end"],
-                    "segundo_fim": second_end["end"],
-                    "tempos_s": [round(first["time"], 6), round(second["time"], 6)],
-                    "duracao_s": round(span, 6),
-                    "filtro": "silêncio e pacotes de até 3 bytes excluídos; mínimo de 4 em sequência",
-                },
-            )
+    for rep in structural_repeat(audio):
+        first, second = rep["first"], rep["second"]
+        builder.finding(
+            "OPUS_REPEAT",
+            "high",
+            f"{rep['count']} pacotes seguidos são idênticos em {clock(first['time'])} e {clock(second['time'])}",
+            [
+                [second["offset"], second["end"] - second["offset"]],
+                [first["offset"], first["end"] - first["offset"]],
+            ],
+            causes=["cópia de trecho sem recodificação", "conteúdo digital repetido. Silêncio já foi excluído"],
+            node_id=second["node_id"],
+            data={
+                "pacotes": rep["count"],
+                "primeiro_offset": first["offset"],
+                "segundo_offset": second["offset"],
+                "primeiro_fim": first["end"],
+                "segundo_fim": second["end"],
+                "tempos_s": [round(first["time"], 6), round(second["time"], 6)],
+                "duracao_s": rep["duration"],
+                "filtro": "silêncio e pacotes de até 3 bytes excluídos; mínimo de 4 em sequência",
+            },
+        )
