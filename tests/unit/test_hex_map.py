@@ -145,6 +145,45 @@ def test_identical_blocks_cover_the_whole_large_file(tmp_path, monkeypatch):
     assert progress[-1] == 1.0 and progress == sorted(progress)
 
 
+def test_identical_blocks_find_copy_at_any_distance_in_large_file(tmp_path):
+    """Janelas em posições fixas só viam cópias a distância múltipla do passo."""
+    blob = _noise(3 * 1024 * 1024, 11)
+    blob[2_900_003 : 2_900_003 + 2000] = blob[123_457 : 123_457 + 2000]
+    path = tmp_path / "desalinhado.bin"
+    path.write_bytes(blob)
+    with ByteSource(path) as src:
+        result = identical_blocks(src, block=64)
+    assert result["step"] == 16 and (2_900_003 - 123_457) % 16 != 0
+    assert [(b["offsets"], b["length"]) for b in result["blocks"]] == [([123_457, 2_900_003], 2000)]
+
+
+def test_identical_blocks_say_partial_when_anchor_budget_ends(tmp_path, monkeypatch):
+    import forensics.binary_map.patterns as patterns
+
+    monkeypatch.setattr(patterns, "IDENTICAL_CHUNK", 64 * 1024)
+    monkeypatch.setattr(patterns, "IDENTICAL_MAX_ANCHORS", 1000)
+    path = tmp_path / "orcamento.bin"
+    path.write_bytes(_noise(1024 * 1024, 2))
+    with ByteSource(path) as src:
+        result = identical_blocks(src, block=64)
+    assert result["partial"] is True and 0 < result["scanned"] < 1024 * 1024
+
+
+def test_identical_blocks_three_positions_and_separate_copies(tmp_path):
+    blob = _noise(200_000, 9)
+    blob[100_000:100_064] = blob[10_000:10_064]
+    blob[150_000:150_064] = blob[10_000:10_064]
+    blob[170_000:170_100] = blob[20_000:20_100]
+    path = tmp_path / "tres.bin"
+    path.write_bytes(blob)
+    with ByteSource(path) as src:
+        result = identical_blocks(src, block=64)
+    assert [(b["offsets"], b["length"], b["positions"]) for b in result["blocks"]] == [
+        ([20_000, 170_000], 100, 2),
+        ([10_000, 100_000, 150_000], 64, 3),
+    ]
+
+
 def test_identical_blocks_merge_and_cancel(tmp_path):
     blob = _noise(300_000, 5)
     blob[200_000:210_000] = blob[50_000:60_000]

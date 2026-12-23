@@ -53,73 +53,157 @@ def periodicity(src: ByteSource, offset: int, length: int, max_period: int = 256
     return {"period": best_k, "score": best, "sample": len(sample)}
 
 
-IDENTICAL_CHUNK = 64 * 1024 * 1024
+IDENTICAL_CHUNK = 4 * 1024 * 1024
 IDENTICAL_MAX_POSITIONS = 20
+IDENTICAL_MAX_ANCHORS = 12_000_000
+IDENTICAL_EXTEND_LIMIT = 64 * 1024 * 1024
+_B = 0x9E3779B97F4A7C15
+_B_INV = pow(_B, -1, 1 << 64)
+
+
+def _powers(base: int, n: int):
+    import numpy as np
+
+    out = np.empty(n, dtype=np.uint64)
+    out[0] = 1
+    if n > 1:
+        out[1:] = np.cumprod(np.full(n - 1, base, dtype=np.uint64))
+    return out
+
+
+def _extend(src: ByteSource, offsets: list[int], start: int, end: int) -> tuple[int, int]:
+    """Estende o trecho [start, end) da primeira posição enquanto todas as cópias concordam."""
+    shifts = [o - offsets[0] for o in offsets]
+    lo_room = min(start + d for d in shifts)
+    hi_room = min(src.size - (end + d) for d in shifts)
+    grown = 0
+    while lo_room > 0 and grown < IDENTICAL_EXTEND_LIMIT:
+        n = min(65536, lo_room)
+        pieces = [src.read(start - n + d, n) for d in shifts]
+        k = 0
+        while k < n and all(p[n - 1 - k] == pieces[0][n - 1 - k] for p in pieces[1:]):
+            k += 1
+        start -= k
+        lo_room -= k
+        grown += k
+        if k < n:
+            break
+    grown = 0
+    while hi_room > 0 and grown < IDENTICAL_EXTEND_LIMIT:
+        n = min(65536, hi_room)
+        pieces = [src.read(end + d, n) for d in shifts]
+        k = 0
+        while k < n and all(p[k] == pieces[0][k] for p in pieces[1:]):
+            k += 1
+        end += k
+        hi_room -= k
+        grown += k
+        if k < n:
+            break
+    return start, end
 
 
 def identical_blocks(src: ByteSource, block: int = 64, limit: int = 100, report=None) -> dict:
-    """Blocos idênticos no arquivo inteiro.
+    """Trechos idênticos no arquivo inteiro, a qualquer distância.
 
-    Janela de `block` bytes com passo 1 até 2 MB e passo block/4 acima disso: cópias cuja
-    distância é múltipla do passo são achadas. Um resumo de 8 bytes por janela fica em
-    arrays (≈16 bytes por janela). Bloco de um só valor fica de fora (é sequência constante).
-    Janelas vizinhas da mesma cópia viram um só trecho.
+    Âncoras definidas pelo conteúdo: um resumo polinomial de `block` bytes é calculado em
+    toda posição, e a posição vira âncora quando o resumo cai em 1 de `step` valores. Conteúdo
+    igual gera as mesmas âncoras onde quer que esteja. Até 2 MB, toda posição é âncora.
+    Janela de um só valor fica de fora (é sequência constante). Âncoras iguais são conferidas
+    byte a byte, unidas e estendidas até onde as cópias deixam de coincidir.
+    Uma cópia de `block + 4·step` bytes ou mais tem ≥ 98% de chance de conter uma âncora.
     """
     import numpy as np
 
-    step = 1 if src.size <= 2 * 1024 * 1024 else max(1, block // 4)
-    count = 0 if src.size < block else (src.size - block) // step + 1
-    digests = np.empty(count, dtype=np.uint64)
-    keep = np.ones(count, dtype=bool)
-    i = 0
+    size = src.size
+    step = 1 if size <= 2 * 1024 * 1024 else max(1, block // 4, -(-size // (IDENTICAL_MAX_ANCHORS * 2 // 3)))
+    pow_inv = _powers(_B_INV, IDENTICAL_CHUNK + block)
+    pow_b = _powers(_B, IDENTICAL_CHUNK + block)
+    offs_parts: list = []
+    dig_parts: list = []
+    anchors = 0
+    uniform = 0
+    partial = False
     offset = 0
-    while i < count:
-        data = src.read(offset, min(IDENTICAL_CHUNK + block, src.size - offset))
-        view = memoryview(data)
-        last = min(count, i + (len(data) - block) // step + 1)
-        for k in range(i, last):
-            rel = (k - i) * step
-            piece = view[rel : rel + block]
-            first = data[rel]
-            if data[rel + block - 1] == first and data.count(first, rel, rel + block) == block:
-                keep[k] = False
-                digests[k] = 0
-                continue
-            digests[k] = int.from_bytes(hashlib.blake2b(piece, digest_size=8).digest(), "little")
-        offset += (last - i) * step
-        i = last
+    while offset + block <= size:
+        data = src.read(offset, min(IDENTICAL_CHUNK + block - 1, size - offset))
+        n = len(data)
+        a = np.frombuffer(data, dtype=np.uint8)
+        q = np.zeros(n + 1, dtype=np.uint64)
+        np.cumsum(a.astype(np.uint64) * pow_inv[:n], out=q[1:])
+        h = (q[block:] - q[: n - block + 1]) * pow_b[block - 1 : n]
+        sel = np.ones(len(h), dtype=bool) if step == 1 else ((h >> np.uint64(32)) % np.uint64(step) == 0)
+        changes = np.zeros(n, dtype=np.int64)
+        np.cumsum(a[1:] != a[:-1], out=changes[1:])
+        flat = (changes[block - 1 :] - changes[: n - block + 1]) == 0
+        uniform += int(np.count_nonzero(sel & flat))
+        sel &= ~flat
+        pos = np.nonzero(sel)[0]
+        offs_parts.append(pos.astype(np.int64) + offset)
+        dig_parts.append(h[pos])
+        anchors += len(pos)
+        offset += n - block + 1
         if report is not None:
-            report(0.9 * i / max(1, count))
-    uniform = int(count - keep.sum())
+            report(0.85 * offset / size)
+        if anchors > IDENTICAL_MAX_ANCHORS:
+            partial = True
+            break
+    scanned = min(size, offset + block - 1) if offset else 0
+    del pow_inv, pow_b
 
-    idx = np.nonzero(keep)[0]
-    order = idx[np.argsort(digests[idx], kind="stable")]
-    sorted_d = digests[order]
+    offs = np.concatenate(offs_parts) if offs_parts else np.empty(0, dtype=np.int64)
+    digs = np.concatenate(dig_parts) if dig_parts else np.empty(0, dtype=np.uint64)
+    del offs_parts, dig_parts
+    order = np.argsort(digs, kind="stable")
+    sorted_d = digs[order]
+    del digs
+    # Só resumos que aparecem duas vezes ou mais saem do numpy.
+    same = sorted_d[1:] == sorted_d[:-1]
+    del sorted_d
+    in_group = np.zeros(len(order), dtype=bool)
+    in_group[1:] |= same
+    in_group[:-1] |= same
+    first_of_group = np.zeros(len(order), dtype=bool)
+    first_of_group[0:1] = in_group[0:1]
+    first_of_group[1:] = in_group[1:] & ~same
+    del same
+    members = offs[order[in_group]]
+    starts = np.nonzero(first_of_group[in_group])[0].tolist() + [len(members)]
+    del order, in_group, first_of_group, offs
     groups: list[list[int]] = []
-    start = 0
-    for end in list(np.nonzero(np.diff(sorted_d))[0] + 1) + [len(order)]:
-        if end - start >= 2:
-            positions = sorted(int(k) * step for k in order[start:end])
-            base = src.read(positions[0], block)
-            confirmed = [p for p in positions if p == positions[0] or src.read(p, block) == base]
-            if len(confirmed) >= 2:
-                groups.append(confirmed)
-        start = end
+    for a_, b_ in zip(starts, starts[1:]):
+        positions = sorted(members[a_:b_].tolist())
+        base = src.read(positions[0], block)
+        confirmed = [p for p in positions if p == positions[0] or src.read(p, block) == base]
+        if len(confirmed) >= 2:
+            groups.append(confirmed)
+    if report is not None:
+        report(0.9)
 
-    # Janelas da mesma cópia deslizam juntas: mesmas distâncias, início avançando de um passo.
+    # Âncoras da mesma cópia têm as mesmas distâncias e janelas que se tocam.
     groups.sort()
-    runs: list[dict] = []
-    open_runs: dict[tuple[int, ...], dict] = {}
+    chains: list[dict] = []
+    open_chains: dict[tuple[int, ...], dict] = {}
     for offsets in groups:
         key = tuple(o - offsets[0] for o in offsets)
-        run = open_runs.get(key)
-        if run is not None and run["_next"] == offsets[0]:
-            run["length"] += step
-            run["_next"] += step
+        chain = open_chains.get(key)
+        if chain is not None and offsets[0] <= chain["end"]:
+            chain["end"] = max(chain["end"], offsets[0] + block)
             continue
-        run = {"offsets": offsets, "length": block, "_next": offsets[0] + step}
-        open_runs[key] = run
-        runs.append(run)
+        chain = {"offsets": offsets, "start": offsets[0], "end": offsets[0] + block}
+        open_chains[key] = chain
+        chains.append(chain)
+    seen: set[tuple] = set()
+    runs: list[dict] = []
+    for chain in chains:
+        lo, hi = _extend(src, chain["offsets"], chain["start"], chain["end"])
+        shift = lo - chain["start"]
+        offsets = [o + shift for o in chain["offsets"]]
+        key = (tuple(offsets), hi - lo)
+        if key in seen:
+            continue
+        seen.add(key)
+        runs.append({"offsets": offsets, "length": hi - lo})
     total = len(runs)
     runs.sort(key=lambda r: (-r["length"], r["offsets"][0]))
     found = [
@@ -139,8 +223,10 @@ def identical_blocks(src: ByteSource, block: int = 64, limit: int = 100, report=
         "limit_reached": total > limit,
         "block": block,
         "step": step,
-        "scanned": src.size,
-        "partial": False,
+        "anchors": anchors,
+        "min_reliable_length": block + 4 * step if step > 1 else block,
+        "scanned": scanned,
+        "partial": partial,
         "uniform_skipped": uniform,
     }
 
