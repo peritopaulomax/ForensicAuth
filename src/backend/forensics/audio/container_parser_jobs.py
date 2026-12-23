@@ -85,10 +85,12 @@ def run_mp3_parser_job(evidence_path: str, parameters: dict[str, Any] | None = N
     params = parameters or {}
     on_progress = pop_progress_callback(params)
     out_dir = job_artifact_dir(params, fallback_subdir="mp3_parser")
-    analyzer = MP3Analyzer(evidence_path)
-    report_progress(on_progress, 5, "Iniciando parser MP3")
+    def _cb(pct: int, msg: str) -> None:
+        report_progress(on_progress, pct, msg)
+
+    analyzer = MP3Analyzer(evidence_path, progress_cb=_cb if on_progress else None)
+    report_progress(on_progress, 1, "Iniciando parser MP3")
     report = analyzer.analyze()
-    report_progress(on_progress, 100, "Parser MP3 concluído")
 
     frames = analyzer.frames or []
     bitrates = sorted({f.bitrate for f in frames})
@@ -100,8 +102,12 @@ def run_mp3_parser_job(evidence_path: str, parameters: dict[str, Any] | None = N
         "adapter": "mp3_parser",
         "file_name": Path(evidence_path).name,
         "filesize": analyzer.filesize,
+        "schema_version": getattr(analyzer, "schema_version", 2),
+        "parser_version": getattr(analyzer, "parser_version", "2.0.0"),
+        "file_size": analyzer.filesize,
         "frame_count": len(frames),
         "frames_sample": [_safe_json(f) for f in frames[:32]],
+        "sample_of": len(frames),
         "bitrates_kbps": bitrates,
         "samplerates_hz": samplerates,
         "id3v1": _safe_json(analyzer.id3v1),
@@ -109,6 +115,10 @@ def run_mp3_parser_job(evidence_path: str, parameters: dict[str, Any] | None = N
         "vbr_header": _safe_json(analyzer.vbr_header),
         "encoder": encoder,
         "findings": findings,
+        "coverage": getattr(analyzer, "coverage", {}),
+        "regions": getattr(analyzer, "regions", []),
+        "findings_v2": getattr(analyzer, "findings_v2", []),
+        "duration_structural": getattr(analyzer, "duration_structural", None),
         "audio_start": analyzer.audio_start,
         "audio_end": analyzer.audio_end,
     }
@@ -121,6 +131,13 @@ def run_mp3_parser_job(evidence_path: str, parameters: dict[str, Any] | None = N
         "report": report,
         "frame_count": len(frames),
         "frames_sample": summary["frames_sample"],
+        "sample_of": summary["sample_of"],
+        "schema_version": summary["schema_version"],
+        "parser_version": summary["parser_version"],
+        "coverage": summary["coverage"],
+        "regions": summary["regions"],
+        "findings_v2": summary["findings_v2"],
+        "duration_structural": summary["duration_structural"],
         "bitrates_kbps": bitrates,
         "samplerates_hz": samplerates,
         "id3v1": summary["id3v1"],

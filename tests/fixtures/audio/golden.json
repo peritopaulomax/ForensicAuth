@@ -75,16 +75,15 @@
     "emenda.mp3": {
       "file_size": 561823,
       "id3v2_bytes": 44,
-      "frame_count": 1536,
+      "frame_count": 1537,
       "xing_or_info_frames": 1,
-      "audio_frame_count": 1535,
-      "duration_structural": 40.097959,
-      "gaps": [
-        {
-          "start": 481114,
-          "length": 44
-        }
-      ],
+      "audio_frame_count": 1536,
+      "duration_structural": 40.124082,
+      "gaps": [],
+      "id3_midstream": {
+        "start": 481114,
+        "length": 44
+      },
       "truncated": null,
       "param_change": {
         "offset": 481158,

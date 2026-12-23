@@ -142,6 +142,8 @@ def _confirm_mp3_frame(data: bytes, offset: int, end: int) -> dict[str, Any] | N
         return None
     if nxt == end:
         return header
+    if data[nxt : nxt + 3] == b"ID3":
+        return header
     nxt_header = parse_mp3_header(data[nxt : nxt + 4])
     if nxt_header is None:
         return None
@@ -165,6 +167,11 @@ def read_mp3(path: Path) -> dict[str, Any]:
     xing_frames = 0
     duration = 0.0
     while offset + 4 <= audio_end:
+        if data[offset : offset + 3] == b"ID3":
+            tag = _id3v2_size(data[offset:])
+            if tag:
+                offset += tag
+                continue
         header = _confirm_mp3_frame(data, offset, audio_end)
         if header is None:
             if offset + 4 > audio_end:

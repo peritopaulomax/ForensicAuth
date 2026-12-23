@@ -2,12 +2,16 @@
 """Extracted from Analise MP3.ipynb"""
 
 # --- Cell 0 ---
-import struct
+import mmap
 import os
-import sys
-from typing import Dict, List, Optional, Tuple
+import struct
+import time
 from dataclasses import dataclass
-from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+PARSER_VERSION = "2.0.0"
+SCHEMA_VERSION = 2
+ProgressCb = Optional[Callable[[int, str], None]]
 
 
 @dataclass
@@ -74,7 +78,7 @@ class MP3Analyzer:
         "Hard Rock"
     ]
     
-    def __init__(self, filepath: str):
+    def __init__(self, filepath: str, progress_cb: ProgressCb = None):
         """
         Inicializa o analisador
         
@@ -85,13 +89,58 @@ class MP3Analyzer:
         if not os.path.exists(filepath):
             raise FileNotFoundError(f"Arquivo não encontrado: {filepath}")
         
+        self.filename = os.path.basename(filepath)
         self.filesize = os.path.getsize(filepath)
+        self.progress_cb = progress_cb
         self.frames: List[FrameInfo] = []
         self.id3v1: Optional[Dict] = None
         self.id3v2: Optional[Dict] = None
         self.vbr_header: Optional[Dict] = None
         self.audio_start = 0
         self.audio_end = 0
+        self.findings_v2: List[Dict[str, Any]] = []
+        self.regions: List[Dict[str, Any]] = []
+        self.coverage: Dict[str, Any] = {}
+        self.gaps: List[Dict[str, Any]] = []
+        self.truncated: Optional[Dict[str, Any]] = None
+        self.duration_structural: Optional[float] = None
+        self.parser_version = PARSER_VERSION
+        self.schema_version = SCHEMA_VERSION
+        self._progress_offset = -1
+        self._progress_time = 0.0
+
+    def _progress(self, offset: int, *, force: bool = False) -> None:
+        if not self.progress_cb or not self.filesize:
+            return
+        now = time.monotonic()
+        if not force and offset - self._progress_offset < (1 << 16) and (now - self._progress_time) < 0.25:
+            return
+        self._progress_offset = offset
+        self._progress_time = now
+        pct = min(99, int(100 * offset / self.filesize))
+        self.progress_cb(pct, "Varrendo quadros MP3")
+
+    def _finding(
+        self,
+        code: str,
+        severity: str,
+        message: str,
+        ranges: Optional[List[List[int]]] = None,
+        nature: str = "fact",
+        causes: Optional[List[str]] = None,
+        validated: bool = True,
+    ) -> None:
+        self.findings_v2.append(
+            {
+                "code": code,
+                "severity": severity,
+                "nature": nature,
+                "ranges": ranges or [],
+                "message": message,
+                "possible_causes": causes or [],
+                "validated": validated,
+            }
+        )
     
     def analyze(self) -> str:
         """
@@ -100,17 +149,16 @@ class MP3Analyzer:
         Returns:
             Relatório formatado em texto
         """
+        self.findings_v2 = []
+        self.frames = []
+        self.gaps = []
+        self.truncated = None
         with open(self.filepath, 'rb') as f:
-            # 1. Verificar ID3v2 no início
             self.parse_id3v2(f)
-            
-            # 2. Analisar frames MP3
-            self.parse_frames(f)
-            
-            # 3. Verificar ID3v1 no final
             self.parse_id3v1(f)
-        
-        # 4. Gerar relatório
+            self.parse_frames(f)
+        if self.progress_cb:
+            self.progress_cb(100, "Parser MP3 concluído")
         return self.generate_report()
     
     def parse_frame_header(self, data: bytes) -> Optional[Dict]:
@@ -203,97 +251,321 @@ class MP3Analyzer:
             'original': original_bit == 1
         }
     
+    def _id3v2_tag_size(self, mm: mmap.mmap, offset: int) -> int:
+        if offset + 10 > self.filesize or mm[offset : offset + 3] != b"ID3":
+            return 0
+        size = ((mm[offset + 6] & 0x7F) << 21) | ((mm[offset + 7] & 0x7F) << 14) | ((mm[offset + 8] & 0x7F) << 7) | (mm[offset + 9] & 0x7F)
+        footer = 10 if (mm[offset + 5] & 0x10) else 0
+        total = 10 + size + footer
+        if offset + total > self.filesize:
+            return 0
+        return total
+
+    def _samples_per_frame(self, frame: FrameInfo) -> int:
+        if frame.layer == "I":
+            return 384
+        if frame.layer == "II":
+            return 1152
+        return 1152 if frame.version == "1" else 576
+
+    def _header_at(self, mm: mmap.mmap, offset: int) -> Optional[Dict]:
+        if offset + 4 > self.filesize:
+            return None
+        return self.parse_frame_header(bytes(mm[offset : offset + 4]))
+
+    def _confirm_sequence(self, mm: mmap.mmap, offset: int, end: int, needed: int = 3) -> bool:
+        pos = offset
+        first = None
+        count = 0
+        while count < needed and pos + 4 <= end:
+            header = self._header_at(mm, pos)
+            if header is None:
+                return False
+            nxt = pos + header["size"]
+            if nxt > end:
+                return count > 0 and pos < end
+            if first is None:
+                first = header
+            elif header["version"] != first["version"] or header["layer"] != first["layer"]:
+                return False
+            pos = nxt
+            count += 1
+            if pos == end:
+                return True
+        return count >= needed or (count > 0 and pos == end)
+
+    def _next_confirmed(self, mm: mmap.mmap, start: int, end: int) -> Optional[int]:
+        search = start
+        while search + 4 <= end:
+            ff = mm.find(b"\xff", search, end)
+            if ff == -1:
+                return None
+            if self._header_at(mm, ff) and self._confirm_sequence(mm, ff, end, 3):
+                return ff
+            header = self._header_at(mm, ff)
+            if header and ff + header["size"] > end and ff < end:
+                return ff
+            search = ff + 1
+        return None
+
+    def _looks_like_vbr(self, frame_bytes: bytes, header: Dict) -> Optional[str]:
+        if header["version"] == "1":
+            side = 17 if header["channel"] == "Mono" else 32
+        else:
+            side = 9 if header["channel"] == "Mono" else 17
+        window = frame_bytes[4 + side : 4 + side + 200]
+        for tag in (b"Xing", b"Info", b"VBRI"):
+            if tag in window:
+                return tag.decode("ascii")
+        return None
+
     def parse_frames(self, f) -> None:
-        """
-        Analisa todos os frames MP3 do arquivo
-        
-        Args:
-            f: File object posicionado após ID3v2
-        """
-        # Posicionar após ID3v2
+        """Percorre toda a região de áudio, registrando lacunas e truncamento."""
+        if self.filesize == 0:
+            self.coverage = {
+                "scanned_bytes": 0,
+                "recognized_bytes": 0,
+                "unrecognized_bytes": 0,
+                "complete": True,
+                "stop_reason": None,
+            }
+            return
+        mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            self._scan_frames(mm)
+        finally:
+            mm.close()
+
+    def _scan_frames(self, mm: mmap.mmap) -> None:
+        regions: List[Dict[str, Any]] = []
+        recognized = 0
+        offset = 0
         if self.id3v2:
-            f.seek(self.id3v2['size'])
-        else:
-            f.seek(0)
-        
-        self.audio_start = f.tell()
-        max_frames = 100  # Limitar para análise rápida
-        
-        while len(self.frames) < max_frames:
-            offset = f.tell()
-            
-            # Ler próximos 4 bytes
-            header_bytes = f.read(4)
-            if len(header_bytes) < 4:
+            size = int(self.id3v2["size"])
+            regions.append({"start": 0, "length": size, "kind": "id3v2", "status": "recognized"})
+            recognized += size
+            offset = size
+        self.audio_start = offset
+        audio_end = self.filesize
+        if self.id3v1:
+            audio_end = self.filesize - 128
+            regions.append({"start": audio_end, "length": 128, "kind": "id3v1", "status": "recognized"})
+            recognized += 128
+        self._progress(offset, force=True)
+        first_audio_seen = False
+        prev_params = None
+        while offset < audio_end:
+            self._progress(offset)
+            tag_size = self._id3v2_tag_size(mm, offset)
+            if tag_size:
+                regions.append({"start": offset, "length": tag_size, "kind": "id3v2", "status": "recognized"})
+                recognized += tag_size
+                if offset > self.audio_start:
+                    self._finding(
+                        "MP3_ID3_MIDSTREAM",
+                        "high",
+                        f"Tag ID3v2 no meio do áudio em {offset}, {tag_size} bytes",
+                        [[offset, tag_size]],
+                        causes=["concatenação", "reedição"],
+                    )
+                offset += tag_size
+                continue
+            header = self._header_at(mm, offset)
+            confirmed = False
+            if header is not None:
+                nxt = offset + header["size"]
+                if nxt == audio_end:
+                    confirmed = True
+                elif nxt < audio_end:
+                    if self._id3v2_tag_size(mm, nxt):
+                        confirmed = True
+                    else:
+                        nxt_header = self._header_at(mm, nxt)
+                        confirmed = bool(
+                            nxt_header
+                            and nxt_header["version"] == header["version"]
+                            and nxt_header["layer"] == header["layer"]
+                        )
+            if header and offset + header["size"] > audio_end:
+                present = audio_end - offset
+                self.truncated = {"offset": offset, "expected": header["size"], "present": present}
+                regions.append({"start": offset, "length": present, "kind": "truncated", "status": "unrecognized"})
+                self._finding(
+                    "MP3_TRUNCATED",
+                    "medium",
+                    f"Último quadro incompleto em {offset}: esperados {header['size']} bytes, presentes {present}",
+                    [[offset, present]],
+                )
+                offset = audio_end
                 break
-            
-            # Tentar decodificar header
-            frame_info = self.parse_frame_header(header_bytes)
-            
-            if frame_info:
-                # Frame válido encontrado
-                self.frames.append(FrameInfo(
+            if confirmed and header is not None:
+                frame = FrameInfo(
                     offset=offset,
-                    version=frame_info['version'],
-                    layer=frame_info['layer'],
-                    bitrate=frame_info['bitrate'],
-                    samplerate=frame_info['samplerate'],
-                    channel=frame_info['channel'],
-                    size=frame_info['size'],
-                    padding=frame_info['padding'],
-                    protection=frame_info['protection']
-                ))
-                
-                # Verificar header VBR no primeiro frame
-                if len(self.frames) == 1:
-                    self.detect_vbr_header(f, frame_info)
-                
-                # Pular para próximo frame
-                f.seek(offset + frame_info['size'])
+                    version=header["version"],
+                    layer=header["layer"],
+                    bitrate=header["bitrate"],
+                    samplerate=header["samplerate"],
+                    channel=header["channel"],
+                    size=header["size"],
+                    padding=header["padding"],
+                    protection=header["protection"],
+                )
+                frame_bytes = bytes(mm[offset : offset + header["size"]])
+                vbr_kind = self._looks_like_vbr(frame_bytes, header)
+                is_xing = bool(vbr_kind) and not self.frames
+                if vbr_kind and self.frames:
+                    self._finding(
+                        "MP3_XING_MIDSTREAM",
+                        "high",
+                        f"Cabeçalho {vbr_kind} no meio do fluxo em {offset}",
+                        [[offset, header["size"]]],
+                    )
+                if is_xing:
+                    self.detect_vbr_header_bytes(frame_bytes, header)
+                    frame_kind = "xing"
+                else:
+                    frame_kind = "mp3_frame"
+                    first_audio_seen = True
+                self.frames.append(frame)
+                regions.append({"start": offset, "length": header["size"], "kind": frame_kind, "status": "recognized"})
+                recognized += header["size"]
+                params = (frame.version, frame.layer, frame.samplerate, 1 if frame.channel == "Mono" else 2)
+                if prev_params and params != prev_params and not is_xing:
+                    self._finding(
+                        "MP3_PARAM_CHANGE",
+                        "high",
+                        f"Mudança de parâmetros em {offset}: {prev_params} -> {params}",
+                        [[offset, header["size"]]],
+                        causes=["concatenação", "reedição"],
+                    )
+                if not is_xing:
+                    prev_params = params
+                offset += header["size"]
+                continue
+            search_from = offset
+            perceived = offset
+            if header and offset + header["size"] <= audio_end:
+                perceived = offset + header["size"]
+                search_from = perceived
+                if perceived > offset:
+                    regions.append(
+                        {
+                            "start": offset,
+                            "length": perceived - offset,
+                            "kind": "unconfirmed_frame",
+                            "status": "unrecognized",
+                        }
+                    )
+            found = self._next_confirmed(mm, search_from, audio_end)
+            gap_end = found if found is not None else audio_end
+            gap_start = perceived if header else offset
+            if gap_end > gap_start:
+                length = gap_end - gap_start
+                self.gaps.append({"start": gap_start, "length": length})
+                regions.append({"start": gap_start, "length": length, "kind": "gap", "status": "unrecognized"})
+                self._finding(
+                    "MP3_GAP",
+                    "high",
+                    f"Lacuna percebida em {gap_start}, {length} bytes não reconhecidos",
+                    [[gap_start, length]],
+                    causes=["inserção", "corrupção", "dados estranhos"],
+                )
+            if found is None:
+                if gap_end < audio_end:
+                    pass
+                offset = audio_end
+                break
+            offset = found
+        self.audio_end = offset
+        if self.audio_end < audio_end and not self.truncated:
+            leftover = audio_end - self.audio_end
+            if leftover:
+                regions.append({"start": self.audio_end, "length": leftover, "kind": "trailing", "status": "unrecognized"})
+        merged: List[Dict[str, Any]] = []
+        for region in sorted(regions, key=lambda item: item["start"]):
+            if (
+                merged
+                and region["status"] == merged[-1]["status"]
+                and region["kind"] == merged[-1]["kind"]
+                and merged[-1]["start"] + merged[-1]["length"] == region["start"]
+            ):
+                merged[-1]["length"] += region["length"]
             else:
-                # Não é um frame válido, avançar 1 byte
-                f.seek(offset + 1)
-        
-        self.audio_end = f.tell()
-    
+                merged.append(dict(region))
+        self.regions = merged
+        scanned = sum(item["length"] for item in self.regions)
+        unrecognized = sum(item["length"] for item in self.regions if item["status"] != "recognized")
+        self.coverage = {
+            "scanned_bytes": scanned,
+            "recognized_bytes": recognized,
+            "unrecognized_bytes": unrecognized,
+            "complete": scanned == self.filesize,
+            "stop_reason": None if scanned == self.filesize else "varredura incompleta",
+        }
+        self._compute_duration_and_xing()
+
+    def _compute_duration_and_xing(self) -> None:
+        duration = 0.0
+        audio_frames = 0
+        audio_bytes = 0
+        xing_count = 0
+        for index, frame in enumerate(self.frames):
+            is_xing = index == 0 and self.vbr_header is not None
+            if is_xing:
+                xing_count += 1
+                continue
+            duration += self._samples_per_frame(frame) / frame.samplerate
+            audio_frames += 1
+            audio_bytes += frame.size
+        self.duration_structural = duration
+        if self.vbr_header:
+            declared_frames = self.vbr_header.get("frames")
+            declared_bytes = self.vbr_header.get("bytes")
+            if declared_frames is not None and declared_frames != audio_frames:
+                self._finding(
+                    "MP3_XING_COUNT",
+                    "medium",
+                    f"Total declarado no Xing/Info ({declared_frames}) difere do encontrado ({audio_frames})",
+                    [],
+                )
+            audio_region = self.filesize - (self.id3v2["size"] if self.id3v2 else 0) - (128 if self.id3v1 else 0)
+            if declared_bytes is not None and declared_bytes != audio_region and declared_bytes != audio_bytes + (self.frames[0].size if self.frames else 0):
+                self._finding(
+                    "MP3_XING_BYTES",
+                    "medium",
+                    f"Bytes declarados no Xing/Info ({declared_bytes}) diferem dos encontrados",
+                    [],
+                )
+        bitrates = {frame.bitrate for frame in self.frames}
+        if len(bitrates) > 1:
+            self._finding(
+                "MP3_BITRATE_VARIES",
+                "info",
+                "Há mais de um bitrate; isso é informativo e não indica edição por si",
+                [],
+            )
+
     def detect_vbr_header(self, f, first_frame: Dict) -> None:
-        """
-        Detecta headers VBR (Xing/Info/VBRI) no primeiro frame
-        
-        Args:
-            f: File object
-            first_frame: Informações do primeiro frame
-        """
         current_pos = f.tell()
-        
-        # Calcular offset do side info
-        if first_frame['version'] == "1":
-            if first_frame['channel'] == "Mono":
-                side_info_size = 17
-            else:
-                side_info_size = 32
+        frame_bytes = f.read(first_frame["size"])
+        f.seek(current_pos)
+        self.detect_vbr_header_bytes(frame_bytes, first_frame)
+
+    def detect_vbr_header_bytes(self, frame_bytes: bytes, first_frame: Dict) -> None:
+        if first_frame["version"] == "1":
+            side_info_size = 17 if first_frame["channel"] == "Mono" else 32
         else:
-            if first_frame['channel'] == "Mono":
-                side_info_size = 9
-            else:
-                side_info_size = 17
-        
-        # Procurar Xing/Info
-        f.seek(current_pos + side_info_size)
-        vbr_data = f.read(200)  # Ler dados suficientes
-        
-        xing_offset = vbr_data.find(b'Xing')
-        info_offset = vbr_data.find(b'Info')
-        vbri_offset = vbr_data.find(b'VBRI')
-        
+            side_info_size = 9 if first_frame["channel"] == "Mono" else 17
+        vbr_data = frame_bytes[4 + side_info_size : 4 + side_info_size + 200]
+        xing_offset = vbr_data.find(b"Xing")
+        info_offset = vbr_data.find(b"Info")
+        vbri_offset = vbr_data.find(b"VBRI")
         if xing_offset != -1:
-            self.parse_xing_header(vbr_data[xing_offset:], 'Xing')
+            self.parse_xing_header(vbr_data[xing_offset:], "Xing")
         elif info_offset != -1:
-            self.parse_xing_header(vbr_data[info_offset:], 'Info')
+            self.parse_xing_header(vbr_data[info_offset:], "Info")
         elif vbri_offset != -1:
             self.parse_vbri_header(vbr_data[vbri_offset:])
-        
-        f.seek(current_pos)
     
     def parse_xing_header(self, data: bytes, header_type: str) -> None:
         """
@@ -347,8 +619,8 @@ class MP3Analyzer:
                 try:
                     lame_version = lame_data[:9].decode('ascii', errors='ignore')
                     self.vbr_header['encoder'] = lame_version.strip()
-                except:
-                    pass
+                except (UnicodeDecodeError, ValueError):
+                    self.vbr_header["encoder"] = None
     
     def parse_vbri_header(self, data: bytes) -> None:
         """
@@ -444,7 +716,7 @@ class MP3Analyzer:
             
             try:
                 frame_id = frame_id_bytes.decode('ascii')
-            except:
+            except UnicodeDecodeError:
                 pos += 1
                 continue
             
@@ -517,7 +789,7 @@ class MP3Analyzer:
                 return text_data.decode('utf-16-be').rstrip('\x00')
             elif encoding == 3:  # UTF-8
                 return text_data.decode('utf-8').rstrip('\x00')
-        except:
+        except (UnicodeDecodeError, ValueError):
             return f"<binary: {len(text_data)} bytes>"
         
         return ""
@@ -552,7 +824,7 @@ class MP3Analyzer:
                 return comment_data.decode('utf-16')
             elif encoding == 3:
                 return comment_data.decode('utf-8')
-        except:
+        except (UnicodeDecodeError, ValueError):
             return f"<binary: {len(comment_data)} bytes>"
         
         return ""
@@ -718,12 +990,16 @@ class MP3Analyzer:
                     lines.append(f"  *** Encoder     : {self.vbr_header['encoder']}")
             
             # Calcular duração
-            samples_per_frame = 1152 if first.layer == "III" else 1152
-            total_samples = len(self.frames) * samples_per_frame
-            duration = total_samples / first.samplerate
-            
+            duration = self.duration_structural if self.duration_structural is not None else 0.0
             lines.append("")
-            lines.append(f"  Duração Aprox.  : {duration:.2f} segundos ({duration/60:.2f} minutos)")
+            lines.append(f"  Duração estrutural: {duration:.2f} segundos ({duration/60:.2f} minutos)")
+            cov = self.coverage or {}
+            lines.append(
+                f"  Cobertura: examinados {cov.get('scanned_bytes', 0)} / {self.filesize} bytes; "
+                f"não reconhecidos {cov.get('unrecognized_bytes', 0)}"
+            )
+            for finding in self.findings_v2:
+                lines.append(f"  [{finding['severity']}] {finding['code']}: {finding['message']}")
             
             # Análise de consistência
             lines.append("")
@@ -744,14 +1020,10 @@ class MP3Analyzer:
             if len(channel_counts) > 1:
                 lines.append(f"  Mudança no número de canais: {sorted(channel_counts)}")
 
-            read_all = self.audio_end >= self.filesize or (
-                self.id3v1 is not None and self.audio_end >= self.filesize - 128
-            )
-            if not read_all:
-                pct = (100.0 * self.audio_end / self.filesize) if self.filesize else 0.0
+            if not (self.coverage or {}).get("complete"):
+                pct = (100.0 * (self.coverage or {}).get("scanned_bytes", 0) / self.filesize) if self.filesize else 0.0
                 lines.append(
-                    f"  Análise parcial: {pct:.1f}% do arquivo examinado "
-                    f"(primeiros {len(self.frames)} quadros). Não é possível concluir sobre o restante."
+                    f"  Análise parcial: {pct:.1f}% do arquivo examinado. Não é possível concluir sobre o restante."
                 )
             
             lines.append("")
@@ -808,19 +1080,18 @@ class MP3Analyzer:
         if len(versions) > 1 or len(samplerates) > 1:
             alerts.append("Mudança de versão MPEG ou taxa de amostragem no trecho lido")
 
-        read_all = self.audio_end >= self.filesize or (
-            self.id3v1 is not None and self.audio_end >= self.filesize - 128
-        )
-        if not read_all:
-            pct = (100.0 * max(self.audio_end, 0) / self.filesize) if self.filesize else 0.0
+        high = [item for item in self.findings_v2 if item["severity"] in {"high", "medium"}]
+        if not (self.coverage or {}).get("complete"):
+            pct = (100.0 * (self.coverage or {}).get("scanned_bytes", 0) / self.filesize) if self.filesize else 0.0
             lines.append("")
             lines.append(
                 f"Análise parcial: {pct:.1f}% do arquivo examinado. Não é possível concluir sobre o restante."
             )
-        elif alerts:
+        elif high or alerts:
             lines.append("")
             lines.append("FATOS:")
-            for i, alert in enumerate(alerts, 1):
+            items = [item["message"] for item in high] or alerts
+            for i, alert in enumerate(items, 1):
                 lines.append(f"  {i}. {alert}")
         else:
             lines.append("")

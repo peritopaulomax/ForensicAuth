@@ -17,7 +17,7 @@ import pytest
 from core.job_cancel import JobCancelled
 from core.metadata.jpeg_markers import scan_jpeg_marker_sequence
 from core.plugins.opus_parser_plugin import OpusParserPlugin
-from forensics.audio.container_parser_jobs import run_opus_parser_job
+from forensics.audio.container_parser_jobs import run_mp3_parser_job, run_opus_parser_job
 from forensics.audio.mp3_parser import MP3Analyzer
 from forensics.audio.opus_parser import OggOpusAnalyzer, OpusTOCByte, ogg_crc
 from forensics.video.isom_parser import parse_iso_base_media, run_isomedia_parser
@@ -76,7 +76,6 @@ def _opus(name: str) -> tuple[OggOpusAnalyzer, str]:
     return analyzer, analyzer.analyze()
 
 
-@pytest.mark.xfail(strict=True, reason="MP3-01")
 def test_mp3_01_reads_all_frames():
     analyzer, _ = _mp3_report("a.mp3")
     expected = GOLDEN["mp3"]["a.mp3"]["frame_count"]
@@ -92,7 +91,6 @@ def test_mp3_02_does_not_claim_consistent_without_full_read():
         assert "Análise parcial" in report
 
 
-@pytest.mark.xfail(strict=True, reason="MP3-03")
 def test_mp3_03_gap_is_reported():
     analyzer, report = _mp3_report("lacuna.mp3")
     gap = GOLDEN["mp3"]["lacuna.mp3"]["gaps"][0]
@@ -102,7 +100,6 @@ def test_mp3_03_gap_is_reported():
     assert str(gap["length"]) in blob
 
 
-@pytest.mark.xfail(strict=True, reason="MP3-04")
 def test_mp3_04_truncation_is_reported():
     analyzer, report = _mp3_report("trunc.mp3")
     trunc = GOLDEN["mp3"]["trunc.mp3"]["truncated"]
@@ -112,7 +109,6 @@ def test_mp3_04_truncation_is_reported():
     assert str(trunc["expected"]) in blob
 
 
-@pytest.mark.xfail(strict=True, reason="MP3-05")
 def test_mp3_05_duration_uses_all_frames():
     _, report = _mp3_report("a.mp3")
     assert "2.61" not in report
@@ -199,7 +195,6 @@ def test_com_01_report_has_no_datetime_or_absolute_path():
     assert "Caminho:" not in mp3
 
 
-@pytest.mark.xfail(strict=True, reason="COM-03")
 def test_com_03_mp3_result_matches_golden_frame_count():
     analyzer, _ = _mp3_report("a.mp3")
     assert len(analyzer.frames) == GOLDEN["mp3"]["a.mp3"]["frame_count"]
@@ -250,7 +245,7 @@ def test_l_defects_confirmation_record():
     src_opus = Path("src/backend/forensics/audio/opus_parser.py").read_text(encoding="utf-8")
     src_isom = Path("src/backend/forensics/video/isom_parser.py").read_text(encoding="utf-8")
     src_jpeg = Path("src/backend/core/metadata/jpeg_markers.py").read_text(encoding="utf-8")
-    record["MP3-06"] = "1152 if first.layer" in src_mp3
+    record["MP3-06"] = 'return 1152 if frame.version == "1" else 576' in src_mp3
     record["MP3-09"] = "encoding == 2" not in src_mp3.split("def decode_comm_frame")[1][:800]
     record["MP3-10"] = "unsync" not in src_mp3.lower()
     record["MP3-14"] = 'bitrate_table = self.BITRATES_V1_L3 if layer == "III" else None' in src_mp3
@@ -494,4 +489,74 @@ def test_tu_par_010_opus_hash_stable(tmp_path: Path):
     assert first["report"] == second["report"]
     assert "Data da" not in first["report"]
     assert str((AUDIO / "a.opus").resolve()) not in first["report"]
+
+
+@pytest.mark.parametrize("name", ["a.mp3", "emenda.mp3", "trunc.mp3", "lacuna.mp3"])
+def test_tu_par_001_mp3_regions_cover_file(name: str):
+    analyzer, _ = _mp3_report(name)
+    golden = GOLDEN["mp3"][name]
+    assert analyzer.coverage["complete"] is True
+    assert sum(region["length"] for region in analyzer.regions) == golden["file_size"]
+    assert len(analyzer.frames) == golden["frame_count"]
+    assert analyzer.duration_structural == pytest.approx(golden["duration_structural"], abs=1e-5)
+
+
+def test_mp3_06_mpeg2_uses_576_samples():
+    analyzer, report = _mp3_report("emenda.mp3")
+    mpeg2 = [frame for frame in analyzer.frames if frame.version == "2"]
+    assert mpeg2
+    assert analyzer._samples_per_frame(mpeg2[0]) == 576
+    assert GOLDEN["mp3"]["emenda.mp3"]["duration_structural"] == pytest.approx(analyzer.duration_structural, abs=1e-5)
+    assert "40.12" in report
+
+
+def test_mp3_11_12_xing_count_and_not_audio():
+    analyzer, _ = _mp3_report("a.mp3")
+    assert analyzer.vbr_header["frames"] == GOLDEN["mp3"]["a.mp3"]["audio_frame_count"]
+    assert analyzer.duration_structural == pytest.approx(GOLDEN["mp3"]["a.mp3"]["duration_structural"], abs=1e-5)
+    analyzer_bad, _ = _mp3_report("trunc.mp3")
+    codes = {item["code"] for item in analyzer_bad.findings_v2}
+    assert "MP3_XING_COUNT" in codes
+
+
+def test_mp3_emenda_reports_param_change_and_midstream_id3():
+    analyzer, report = _mp3_report("emenda.mp3")
+    codes = {item["code"] for item in analyzer.findings_v2}
+    assert "MP3_PARAM_CHANGE" in codes
+    assert "MP3_ID3_MIDSTREAM" in codes
+    change = GOLDEN["mp3"]["emenda.mp3"]["param_change"]
+    assert str(change["offset"]) in report
+
+
+def test_tu_par_015_mp3_cancel_mid_scan():
+    calls = {"n": 0}
+
+    def progress(pct: int, message: str) -> None:
+        calls["n"] += 1
+        if calls["n"] >= 2 and pct < 100:
+            raise JobCancelled("cancelado no meio")
+
+    analyzer = MP3Analyzer(str(AUDIO / "a.mp3"), progress_cb=progress)
+    with pytest.raises(JobCancelled):
+        analyzer.analyze()
+    assert calls["n"] >= 2
+
+
+def test_mp3_job_progress_and_no_filepath(tmp_path: Path):
+    seen = []
+
+    def progress(pct: int, message: str) -> None:
+        seen.append((pct, message))
+
+    result = run_mp3_parser_job(
+        str(AUDIO / "a.mp3"),
+        {"_job_staging_dir": str(tmp_path / "mp3_job"), "_on_progress": progress},
+    )
+    assert result["success"] is True
+    assert result["frame_count"] == GOLDEN["mp3"]["a.mp3"]["frame_count"]
+    assert seen
+    summary = Path(result["container_summary_json_path"]).read_text(encoding="utf-8")
+    assert "filepath" not in summary
+    assert "filepath" not in result
+
 
