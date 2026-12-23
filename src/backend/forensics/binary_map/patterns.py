@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-from collections import defaultdict
 
 from forensics.binary_map.source import ByteSource
 
@@ -54,31 +53,96 @@ def periodicity(src: ByteSource, offset: int, length: int, max_period: int = 256
     return {"period": best_k, "score": best, "sample": len(sample)}
 
 
-def identical_blocks(src: ByteSource, block: int = 64, limit: int = 100) -> list[dict]:
-    table: dict[str, list[int]] = defaultdict(list)
-    offset = 0
-    # Passo 1 encontra cópia fora de alinhamento. Arquivo grande usa janela rolante.
+IDENTICAL_CHUNK = 64 * 1024 * 1024
+IDENTICAL_MAX_POSITIONS = 20
+
+
+def identical_blocks(src: ByteSource, block: int = 64, limit: int = 100, report=None) -> dict:
+    """Blocos idênticos no arquivo inteiro.
+
+    Janela de `block` bytes com passo 1 até 2 MB e passo block/4 acima disso: cópias cuja
+    distância é múltipla do passo são achadas. Um resumo de 8 bytes por janela fica em
+    arrays (≈16 bytes por janela). Bloco de um só valor fica de fora (é sequência constante).
+    Janelas vizinhas da mesma cópia viram um só trecho.
+    """
+    import numpy as np
+
     step = 1 if src.size <= 2 * 1024 * 1024 else max(1, block // 4)
-    while offset + block <= src.size and len(table) < 200000:
-        piece = src.read(offset, block)
-        digest = hashlib.sha256(piece).hexdigest()
-        table[digest].append(offset)
-        offset += step
-    found = []
-    for digest, positions in table.items():
-        if len(positions) < 2:
+    count = 0 if src.size < block else (src.size - block) // step + 1
+    digests = np.empty(count, dtype=np.uint64)
+    keep = np.ones(count, dtype=bool)
+    i = 0
+    offset = 0
+    while i < count:
+        data = src.read(offset, min(IDENTICAL_CHUNK + block, src.size - offset))
+        view = memoryview(data)
+        last = min(count, i + (len(data) - block) // step + 1)
+        for k in range(i, last):
+            rel = (k - i) * step
+            piece = view[rel : rel + block]
+            first = data[rel]
+            if data[rel + block - 1] == first and data.count(first, rel, rel + block) == block:
+                keep[k] = False
+                digests[k] = 0
+                continue
+            digests[k] = int.from_bytes(hashlib.blake2b(piece, digest_size=8).digest(), "little")
+        offset += (last - i) * step
+        i = last
+        if report is not None:
+            report(0.9 * i / max(1, count))
+    uniform = int(count - keep.sum())
+
+    idx = np.nonzero(keep)[0]
+    order = idx[np.argsort(digests[idx], kind="stable")]
+    sorted_d = digests[order]
+    groups: list[list[int]] = []
+    start = 0
+    for end in list(np.nonzero(np.diff(sorted_d))[0] + 1) + [len(order)]:
+        if end - start >= 2:
+            positions = sorted(int(k) * step for k in order[start:end])
+            base = src.read(positions[0], block)
+            confirmed = [p for p in positions if p == positions[0] or src.read(p, block) == base]
+            if len(confirmed) >= 2:
+                groups.append(confirmed)
+        start = end
+
+    # Janelas da mesma cópia deslizam juntas: mesmas distâncias, início avançando de um passo.
+    groups.sort()
+    runs: list[dict] = []
+    open_runs: dict[tuple[int, ...], dict] = {}
+    for offsets in groups:
+        key = tuple(o - offsets[0] for o in offsets)
+        run = open_runs.get(key)
+        if run is not None and run["_next"] == offsets[0]:
+            run["length"] += step
+            run["_next"] += step
             continue
-        first = positions[0]
-        base = src.read(first, block)
-        confirmed = [first]
-        for pos in positions[1:]:
-            if src.read(pos, block) == base:
-                confirmed.append(pos)
-        if len(confirmed) >= 2:
-            found.append({"length": block, "offsets": confirmed[:20], "sha256": digest})
-        if len(found) >= limit:
-            break
-    return found
+        run = {"offsets": offsets, "length": block, "_next": offsets[0] + step}
+        open_runs[key] = run
+        runs.append(run)
+    total = len(runs)
+    runs.sort(key=lambda r: (-r["length"], r["offsets"][0]))
+    found = [
+        {
+            "length": r["length"],
+            "offsets": r["offsets"][:IDENTICAL_MAX_POSITIONS],
+            "positions": len(r["offsets"]),
+            "sha256": hashlib.sha256(src.read(r["offsets"][0], r["length"])).hexdigest(),
+        }
+        for r in runs[:limit]
+    ]
+    if report is not None:
+        report(1.0)
+    return {
+        "blocks": found,
+        "total": total,
+        "limit_reached": total > limit,
+        "block": block,
+        "step": step,
+        "scanned": src.size,
+        "partial": False,
+        "uniform_skipped": uniform,
+    }
 
 
 REPEAT_MIN_BYTES = 4

@@ -100,17 +100,68 @@ def test_periodicity_finds_37():
     assert result["period"] == 37
 
 
-def test_identical_block_unaligned_is_confirmed():
-    path = Path("/tmp/hex-block.bin")
-    blob = bytearray(b"\x11" * 300)
+def test_identical_block_unaligned_is_confirmed(tmp_path):
+    path = tmp_path / "hex-block.bin"
+    blob = _noise(300, 1)
     needle = bytes(range(64))
     blob[10:74] = needle
     blob[200:264] = needle
     path.write_bytes(blob)
     with ByteSource(path) as src:
-        found = identical_blocks(src, block=64)
-    offsets = [item["offsets"] for item in found if item["length"] == 64]
-    assert any(10 in group and 200 in group for group in offsets)
+        result = identical_blocks(src, block=64)
+    assert [(b["offsets"], b["length"]) for b in result["blocks"]] == [([10, 200], 64)]
+    assert result["scanned"] == 300 and not result["partial"]
+    # Sequência constante não é bloco repetido.
+    flat = tmp_path / "constante.bin"
+    flat.write_bytes(b"\x11" * 300)
+    with ByteSource(flat) as src:
+        result = identical_blocks(src, block=64)
+    assert result["blocks"] == [] and result["uniform_skipped"] == 300 - 64 + 1
+
+
+def _noise(n: int, seed: int) -> bytearray:
+    import random
+
+    return bytearray(random.Random(seed).randbytes(n))
+
+
+def test_identical_blocks_cover_the_whole_large_file(tmp_path, monkeypatch):
+    """A versão anterior parava em 200.000 resumos e respondia "nada" para o resto do arquivo."""
+    import forensics.binary_map.patterns as patterns
+
+    monkeypatch.setattr(patterns, "IDENTICAL_CHUNK", 1024 * 1024)
+    size = 6 * 1024 * 1024
+    blob = _noise(size, 3)
+    copy = bytes(blob[1_000_000 : 1_000_000 + 4096])
+    blob[5_500_000 : 5_500_000 + 4096] = copy
+    path = tmp_path / "grande.bin"
+    path.write_bytes(blob)
+    progress = []
+    with ByteSource(path) as src:
+        result = identical_blocks(src, block=64, report=progress.append)
+    assert result["scanned"] == size and result["step"] == 16
+    # janelas de 64 com passo 16 dentro da cópia de 4.096 bytes viram um só trecho
+    assert [(b["offsets"], b["length"]) for b in result["blocks"]] == [([1_000_000, 5_500_000], 4096)]
+    assert progress[-1] == 1.0 and progress == sorted(progress)
+
+
+def test_identical_blocks_merge_and_cancel(tmp_path):
+    blob = _noise(300_000, 5)
+    blob[200_000:210_000] = blob[50_000:60_000]
+    path = tmp_path / "copia.bin"
+    path.write_bytes(blob)
+    with ByteSource(path) as src:
+        result = identical_blocks(src, block=64)
+        assert [(b["offsets"], b["length"]) for b in result["blocks"]] == [([50_000, 200_000], 10_000)]
+
+        class Stop(Exception):
+            pass
+
+        def stop(_p):
+            raise Stop()
+
+        with pytest.raises(Stop):
+            identical_blocks(src, block=64, report=stop)
 
 
 def test_aligned_compare_reports_one_insertion():

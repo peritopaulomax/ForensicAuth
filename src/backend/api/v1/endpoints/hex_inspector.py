@@ -673,7 +673,8 @@ def patterns(evidence_id: uuid.UUID, body: PatternBody, db: Session = Depends(ge
                 return {"kind": "constant", "runs": constant_runs(src)}
             if body.kind == "periodicity":
                 return {"kind": "periodicity", **periodicity(src, 0, min(src.size, 1024 * 1024))}
-            return {"kind": "identical", "blocks": identical_blocks(src, block=block)}
+            found = identical_blocks(src, block=block, report=lambda p: job.report(p, "comparando blocos"))
+            return {"kind": "identical", **found}
 
     return _job_response(_submit("patterns", evidence, user, raw))
 
