@@ -845,6 +845,14 @@ def _unit(row) -> dict | None:
     return {k: row[k] for k in ("offset", "size", "time", "duration", "node_id", "kind")}
 
 
+def _units_time(conn, start: int, end: int, biggest: int) -> tuple[float, float] | None:
+    row = conn.execute(
+        "SELECT MIN(time), MAX(time + duration) FROM units WHERE offset < ? AND offset >= ? AND offset + size > ?",
+        (end, start - biggest, start),
+    ).fetchone()
+    return (row[0], row[1]) if row and row[0] is not None else None
+
+
 def _finding_spans(conn) -> list[dict]:
     """Faixa de tempo de cada achado, pelas unidades que ele toca."""
     biggest = conn.execute("SELECT MAX(size) FROM units").fetchone()[0] or 0
@@ -853,11 +861,18 @@ def _finding_spans(conn) -> list[dict]:
     for row in rows:
         item = json.loads(row["payload"])
         for lo, size in item.get("ranges") or []:
-            hit = conn.execute(
-                "SELECT MIN(time), MAX(time + duration) FROM units WHERE offset < ? AND offset >= ? AND offset + size > ?",
-                (lo + size, lo - biggest, lo),
-            ).fetchone()
-            if hit and hit[0] is not None:
+            hit = _units_time(conn, lo, lo + size, biggest)
+            if hit is None:
+                # Campo fora de pacote (CRC, cabeçalho): vale o trecho do menor nó que o contém e tem pacotes.
+                for node in node_at(conn, lo):
+                    if node["parent_id"] is None or not node["ranges"]:
+                        continue
+                    start = min(r[0] for r in node["ranges"])
+                    end = max(r[0] + r[1] for r in node["ranges"])
+                    hit = _units_time(conn, start, end, biggest)
+                    if hit is not None:
+                        break
+            if hit is not None:
                 out.append({"code": item["code"], "severity": item["severity"], "start": hit[0], "end": hit[1], "offset": lo})
     return out
 

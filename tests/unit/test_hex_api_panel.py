@@ -227,6 +227,10 @@ def test_time_lists_units_and_reduces_by_range(client, db_session, sample_case, 
     unit = full["units"][0]
     assert {"time", "duration", "offset", "size"} <= set(unit)
     assert any(span["code"] == "OPUS_REPEAT" for span in full["finding_spans"])
+    crc = [span for span in full["finding_spans"] if span["code"] == "OGG_CRC"]
+    assert crc, "CRC fica no cabeçalho, fora dos pacotes: a faixa vem da página"
+    page = next(u for u in full["units"] if u["offset"] > crc[0]["offset"])
+    assert crc[0]["start"] == page["time"] and 0 < crc[0]["end"] - crc[0]["start"] <= 1.0 + 1e-6
     small = client.get(f"{API}/{evidence.id}/time", params={"max_points": 10}, headers=auth_headers).json()
     assert small["reduced"] is True and len(small["units"]) <= 10
     assert sum(item["count"] for item in small["units"]) == full["total"]
