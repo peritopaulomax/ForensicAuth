@@ -1,3 +1,4 @@
+import { Link, useParams } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "./hex.css";
 import FieldInspector from "./FieldInspector";
@@ -6,6 +7,7 @@ import HexGrid, { type ColorMode } from "./HexGrid";
 import HexHeader, { examinedText, type HexBack, type HexFilesState } from "./HexHeader";
 import HexMinimap, { type MapBlock } from "./HexMinimap";
 import HexToolbar, { type SearchMode } from "./HexToolbar";
+import SaveMenu, { type SaveItem } from "./SaveMenu";
 import StructureTree from "./StructureTree";
 import { CompareTab, EntropyTab, HistogramTab, MarksTab, ProofTab, RepeatsTab, TimelineTab } from "./dock/AnalysisTabs";
 import TemplateTab from "./dock/TemplateTab";
@@ -16,6 +18,7 @@ import {
   buildIndex,
   createAnnotation,
   deleteAnnotation,
+  exportToDerivatives,
   fileStats,
   getCoverage,
   getFindings,
@@ -28,6 +31,7 @@ import {
   toHexError,
   type Annotation,
   type CoverageRegion,
+  type ExportRequest,
   type FileProfile,
   type Finding,
   type HexInfo,
@@ -56,7 +60,7 @@ interface Props {
 
 /** Formatos com cor por tipo de valor e botões de abrir e fechar tudo. */
 const DOCUMENT_FORMATS = new Set([
-  "xml", "json", "pdf", "wav", "avi", "riff", "gif", "tiff", "jp2", "flac", "aac", "amr", "mpegts", "matroska", "asf", "zip",
+  "xml", "json", "pdf", "wav", "avi", "riff", "gif", "tiff", "jp2", "flac", "aac", "amr", "mpegts", "matroska", "asf", "zip", "png", "bmp",
 ]);
 /** Destes, quantas linhas abrir de início. No RIFF, só o bloco principal; no PDF, a sequência de objetos. */
 const OPEN_ROWS: Record<string, number> = { xml: 300, json: 300, wav: 4, avi: 4, riff: 4, matroska: 12 };
@@ -64,7 +68,7 @@ const EXPAND_ROWS = 3000;
 
 type Phase = "loading" | "preparing" | "ready" | "failed";
 
-const FORMAT_NAMES: Record<string, string> = { ogg_opus: "Ogg/Opus", mp3: "MP3", isobmff: "MP4", jpeg: "JPEG", xml: "XML", json: "JSON", pdf: "PDF", wav: "WAV", avi: "AVI" };
+const FORMAT_NAMES: Record<string, string> = { ogg_opus: "Ogg/Opus", mp3: "MP3", isobmff: "MP4", jpeg: "JPEG", xml: "XML", json: "JSON", pdf: "PDF", wav: "WAV", avi: "AVI", png: "PNG", bmp: "BMP" };
 
 interface Hit {
   offset: number;
@@ -108,6 +112,7 @@ function hexPattern(text: string): string {
 }
 
 export default function HexWorkbench({ evidenceId, files, back, onEvidence, initial }: Props) {
+  const { caseId } = useParams<{ caseId: string }>();
   const evidences = useMemo(() => files.files.map((f) => ({ id: f.id, name: f.label ? `${f.label} · ${f.name}` : f.name })), [files.files]);
   const [reload, setReload] = useState(0);
   const [phase, setPhase] = useState<Phase>("loading");
@@ -587,20 +592,24 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
     [evidenceId, size, cur, say, select, scrollTo, pickById],
   );
 
-  const copyRef = useCallback(async () => {
-    if (!info) return;
-    const n = sel[1] - sel[0] + 1;
-    const text = `${info.filename} | SHA-256 ${info.sha256} | posição 0x${hx(sel[0])} | tamanho ${n} | ${path
-      .slice(1)
-      .map((p) => p.name)
-      .join(" › ")}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      say("Copiado");
-    } catch {
-      say("O navegador bloqueou a cópia");
-    }
-  }, [info, sel, path, say]);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<{ names: string[]; again: boolean } | null>(null);
+  useEffect(() => setSaved(null), [evidenceId]);
+  const save = useCallback(
+    async (request: ExportRequest) => {
+      setSaving(true);
+      try {
+        const res = await exportToDerivatives(evidenceId, request);
+        setSaved({ names: res.derivatives.map((d) => d.original_filename), again: res.already_saved });
+      } catch (err) {
+        setSaved(null);
+        say(toHexError(err).message);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [evidenceId, say],
+  );
 
   const nextField = useCallback(async () => {
     const field = await overlay?.findNext(cur, () => true);
@@ -733,13 +742,12 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
         e.preventDefault();
         mark();
       }
-      if (k === "c") void copyRef();
       if (k === "n") void nextField();
       if (k === "u") nextUnknown();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cols, cur, size, select, step, jumpHistory, copyRef, nextField, nextUnknown, mark]);
+  }, [cols, cur, size, select, step, jumpHistory, nextField, nextUnknown, mark]);
 
   const onCols = useCallback(
     (n: number) => {
@@ -785,6 +793,17 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   const digits = offsetDigits(size);
   const n = sel[1] - sel[0] + 1;
   const unitTime = field?.unit?.time;
+  // Item do template tem id negativo e não existe no índice: dele se salvam os bytes.
+  const ownSize = node && node.id > 0 ? node.ranges.reduce((s, r) => s + r[1], 0) : 0;
+  const saveItems: SaveItem[] = [
+    { label: "Quadro de prova da seleção", hint: `Imagem e texto · ${N(n)} ${n === 1 ? "byte" : "bytes"} em 0x${hx(sel[0], 1)}`, request: { kind: "quadro", offset: sel[0], length: n, template_id: templates.activeId } },
+    { label: "Bytes selecionados", hint: `${N(n)} ${n === 1 ? "byte" : "bytes"}, sem alteração`, request: { kind: "bytes", offset: sel[0], length: n } },
+    { label: "Conteúdo do item da árvore", hint: ownSize ? `${node!.label} · arquivo de ZIP sai descomprimido; capa e miniatura saem como imagem` : "Escolha um item na árvore", request: ownSize ? { kind: "campo", node_id: node!.id } : null },
+    { label: "Gráfico de entropia", request: { kind: "entropia" } },
+    { label: "Histograma", hint: "Imagem e tabela", request: { kind: "histograma" } },
+    { label: "Achados em tabela", request: ready ? { kind: "achados" } : null },
+    { label: "Estrutura em tabela", hint: "Todos os itens, com valor, posição e explicação", request: ready ? { kind: "estrutura" } : null },
+  ];
   const structure: MapBlock[] = useMemo(() => {
     const out: MapBlock[] = [];
     const root = tree?.roots()[0];
@@ -834,7 +853,17 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
           onRange={rangeSelect}
         />
       );
-    else if (tab === "cmp") pane = <CompareTab evidenceId={evidenceId} name={info.filename} evidences={evidences} onRange={rangeSelect} />;
+    else if (tab === "cmp") pane = (
+        <CompareTab
+          evidenceId={evidenceId}
+          name={info.filename}
+          evidences={evidences}
+          onRange={rangeSelect}
+          saving={saving}
+          readOnly={!!info.case_closed}
+          onSave={(request) => void save(request)}
+        />
+      );
     else if (tab === "mrk")
       pane = (
         <MarksTab
@@ -861,6 +890,8 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
             templates.active ? { id: templates.active.id, name: templates.active.name, approved: templates.active.status === "approved" } : null
           }
           readOnly={!!info.case_closed}
+          saving={saving}
+          onSave={(request) => void save(request)}
           say={say}
         />
       );
@@ -901,6 +932,19 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   );
 
   const banners: React.ReactNode[] = [];
+  if (saved) {
+    banners.push(
+      <div className="hx-banner ok" key="saved" role="status">
+        <span>
+          {saved.again ? "Já estava nos derivados" : "Salvo em derivados, com registro na custódia"}: <b>{saved.names.join(", ")}</b>
+        </span>
+        {caseId ? <Link to={`/cases/${caseId}?tab=derivados`}>Abrir derivados</Link> : null}
+        <button type="button" className="b" onClick={() => setSaved(null)}>
+          Fechar
+        </button>
+      </div>,
+    );
+  }
   if (failure?.kind === "changed") {
     banners.push(
       <div className="hx-banner err" key="changed" role="alert">
@@ -920,7 +964,7 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   if (info?.case_closed) {
     banners.push(
       <div className="hx-banner info" key="closed">
-        Caso fechado: a leitura continua disponível; marcações e quadro de prova não são gravados.
+        Caso fechado: a leitura continua disponível; marcações e derivados não são gravados.
       </div>,
     );
   }
@@ -1013,7 +1057,7 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
         onCreateField={createField}
         onMark={mark}
         onProof={proof}
-        onCopyRef={() => void copyRef()}
+        save={<SaveMenu items={saveItems} busy={saving} readOnly={!!info?.case_closed} onSave={(request) => void save(request)} />}
         readOnlyCase={!!info?.case_closed}
       />
       {banners}
@@ -1031,6 +1075,8 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
               onExpandAll={() => void expandAll()}
               onPick={pick}
               onPickHit={(hit) => hit.node_id != null && void pickById(hit.node_id, hit.offset)}
+              findings={findings?.length ?? 0}
+              onFindings={() => openTab("ach")}
             />
             <div className="sp" onPointerDown={splitter("wl")} />
             <section className="pane" aria-label="Bytes">

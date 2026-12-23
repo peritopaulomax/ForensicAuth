@@ -92,6 +92,25 @@ describe("groupDerivativesByJob", () => {
     expect(groups[0].completedAt).toBe("2026-12-02T12:05:00Z");
   });
 
+  it("names a hexadecimal job after the reading, not after its first derivative", () => {
+    const item = (id: string, summary: string) =>
+      evidence({
+        id,
+        original_filename: `${id}.csv`,
+        extra_metadata: {
+          source_job_id: "job-hex",
+          technique: "hex_inspector",
+          procedure_summary: summary,
+          parameters: { reader_version: "2.7.0" },
+        },
+      });
+    const one = groupDerivativesByJob([item("a", "Painel hexadecimal · Achados · 2")], new Map());
+    expect(one[0].procedure).toBe("Painel hexadecimal · Achados · 2");
+    const both = groupDerivativesByJob([item("a", "Achados"), item("b", "Estrutura")], new Map());
+    expect(both).toHaveLength(1);
+    expect(both[0].procedure).toBe("Leitura hexadecimal · leitor 2.7.0");
+  });
+
   it("filters by technique, parent and search text", () => {
     const ela = evidence({
       id: "d1",

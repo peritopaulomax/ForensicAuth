@@ -44,7 +44,10 @@ export interface HexNode {
   help: string;
   time: number | null;
   duration: number | null;
+  /** Há achado neste item ou dentro dele. */
   has_finding: boolean;
+  /** Gravidade do achado do próprio item. */
+  finding?: "high" | "medium" | "low" | "info" | null;
 }
 
 export interface OverlayField {
@@ -558,22 +561,26 @@ export async function applyTemplate(evidenceId: string, templateId: string) {
   return (await call(() => api.post<AppliedTemplate>(`${base(evidenceId)}/templates/${templateId}/apply`))).data;
 }
 
-export interface ProofResult {
-  path: string;
-  png: string;
-  text: string;
-  sha256: string;
-  offset: number;
-  length: number;
-  reader_version: string;
-  template: string;
-  template_version: string;
+export type ExportKind = "quadro" | "bytes" | "campo" | "entropia" | "histograma" | "achados" | "estrutura" | "comparacao";
+
+export interface ExportRequest {
+  kind: ExportKind;
+  offset?: number;
+  length?: number;
+  node_id?: number;
+  template_id?: string | null;
+  reference_id?: string;
 }
 
-export async function materializeProof(evidenceId: string, offset: number, length: number, templateId?: string | null) {
-  const params: Record<string, string | number> = { offset, length };
-  if (templateId) params.template_id = templateId;
-  return (await call(() => api.post<ProofResult>(`${base(evidenceId)}/materialize`, null, { params }))).data;
+export interface ExportResult {
+  derivatives: { id: string; original_filename: string; file_type: string; file_size: number; sha256: string }[];
+  /** O mesmo pedido já tinha sido salvo: nada novo foi gravado. */
+  already_saved: boolean;
+}
+
+/** Salva um item nos derivados do caso, com registro na custódia. */
+export async function exportToDerivatives(evidenceId: string, request: ExportRequest) {
+  return (await call(() => api.post<ExportResult>(`${base(evidenceId)}/export`, request))).data;
 }
 
 export function search(id: string, body: SearchBody, onProgress?: (job: JobState<{ hits: (number | SearchHit)[] }>) => void) {

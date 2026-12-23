@@ -3,7 +3,6 @@ import {
   compareStructure,
   getRangeStats,
   getTimeline,
-  materializeProof,
   toHexError,
   type Annotation,
   type CoverageRegion,
@@ -11,7 +10,7 @@ import {
   type HexInfo,
   type Nature,
   type OverlayField,
-  type ProofResult,
+  type ExportRequest,
   type RepeatResult,
   type StructureComparison,
   type Timeline,
@@ -446,11 +445,17 @@ export function CompareTab({
   name,
   evidences,
   onRange,
+  saving,
+  readOnly,
+  onSave,
 }: {
   evidenceId: string;
   name: string;
   evidences: { id: string; name: string }[];
   onRange: (a: number, b: number) => void;
+  saving: boolean;
+  readOnly: boolean;
+  onSave: (request: ExportRequest) => void;
 }) {
   const others = evidences.filter((e) => e.id !== evidenceId);
   const [ref, setRef] = useState(others[0]?.id ?? "");
@@ -493,6 +498,11 @@ export function CompareTab({
         <button type="button" className="b" onClick={run} disabled={state.progress != null || !ref}>
           {state.progress != null ? `Comparando ${Math.round(state.progress * 100)}%` : "Comparar"}
         </button>
+        {res ? (
+          <button type="button" className="b" disabled={saving || readOnly} onClick={() => onSave({ kind: "comparacao", reference_id: cmp.reference_id })}>
+            {saving ? "Salvando…" : "Salvar em derivados"}
+          </button>
+        ) : null}
         {res?.first_difference != null ? (
           <button type="button" className="b" onClick={() => onRange(res.first_difference!, res.first_difference!)}>
             Primeiro byte diferente: {hx(res.first_difference, 5)}
@@ -712,6 +722,8 @@ export function ProofTab({
   fieldAt,
   template,
   readOnly,
+  saving,
+  onSave,
   say,
 }: {
   info: HexInfo;
@@ -722,11 +734,11 @@ export function ProofTab({
   fieldAt: (o: number) => OverlayField | null;
   template: { id: string; name: string; approved: boolean } | null;
   readOnly: boolean;
+  saving: boolean;
+  onSave: (request: ExportRequest) => void;
   say: (text: string) => void;
 }) {
   const [proof, setProof] = useState<[number, number]>(sel);
-  const [made, setMade] = useState<ProofResult | null>(null);
-  const [busy, setBusy] = useState(false);
   const size = info.file_size;
   const a = proof[0] - (proof[0] % 16);
   const z = Math.min(proof[1], a + FIG_BYTES - 1, size - 1);
@@ -736,7 +748,6 @@ export function ProofTab({
     void bytes.ensure(a, last + 1).catch(() => undefined);
     void overlay?.ensure(a, last + 1).catch(() => undefined);
   }, [a, last, bytes, overlay]);
-  useEffect(() => setMade(null), [proof, template?.id]);
   void version;
 
   const rows: React.ReactNode[] = [];
@@ -781,25 +792,12 @@ export function ProofTab({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(made?.text ?? clientText());
+      await navigator.clipboard.writeText(clientText());
       say("Copiado");
     } catch {
       say("O navegador bloqueou a cópia");
     }
   };
-  const generate = async () => {
-    setBusy(true);
-    try {
-      const res = await materializeProof(info.evidence_id, proof[0], proof[1] - proof[0] + 1, template?.id);
-      setMade(res);
-      say("Quadro gravado em PNG e texto");
-    } catch (err) {
-      say(toHexError(err).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <>
       <div className="rw">
@@ -809,15 +807,15 @@ export function ProofTab({
         <button type="button" className="b" onClick={() => void copy()}>
           Copiar em texto
         </button>
-        <button type="button" className="b pri" onClick={() => void generate()} disabled={busy || readOnly}>
-          {busy ? "Gerando…" : "Gerar PNG e texto"}
+        <button
+          type="button"
+          className="b pri"
+          onClick={() => onSave({ kind: "quadro", offset: proof[0], length: proof[1] - proof[0] + 1, template_id: template?.id })}
+          disabled={saving || readOnly}
+        >
+          {saving ? "Salvando…" : "Salvar em derivados"}
         </button>
         {readOnly ? <span className="mut">Caso fechado: o quadro não é gravado.</span> : null}
-        {made ? (
-          <span className="mut m" style={{ overflowWrap: "anywhere" }}>
-            Gravado: {made.png} · {made.path}
-          </span>
-        ) : null}
       </div>
       <div id="fig">
         <b>{info.filename}</b>

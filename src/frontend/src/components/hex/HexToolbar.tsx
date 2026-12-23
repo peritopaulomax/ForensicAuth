@@ -38,7 +38,7 @@ interface Props {
   onCreateField: () => void;
   onMark: () => void;
   onProof: () => void;
-  onCopyRef: () => void;
+  save: React.ReactNode;
   readOnlyCase: boolean;
 }
 
@@ -150,12 +150,10 @@ export default function HexToolbar(p: Props) {
         <button type="button" className="b" title={p.readOnlyCase ? "Caso fechado: não grava" : "Tecla B"} onClick={p.onMark} disabled={p.readOnlyCase}>
           <Icon d="M4 2h8v12l-4-3-4 3z" /> Marcar trecho
         </button>
-        <button type="button" className="b" onClick={p.onProof} disabled={p.readOnlyCase} title={p.readOnlyCase ? "Caso fechado: não grava" : undefined}>
+        <button type="button" className="b" onClick={p.onProof}>
           <Icon d="M2 3h12v10H2zM5 6h6M5 9h4" /> Quadro de prova
         </button>
-        <button type="button" className="b" title="Tecla C" onClick={p.onCopyRef}>
-          <Icon d="M5 5h8v9H5zM3 11V2h7" /> Copiar referência
-        </button>
+        {p.save}
       </div>
     </div>
   );

@@ -224,6 +224,10 @@
   background: #ffe9bf;
   color: #5a3a00;
 }
+.hexwb .hx-banner.ok {
+  background: #e3f5e8;
+  color: var(--ok);
+}
 .hexwb .hx-banner.info {
   background: #e3eefb;
   color: var(--ink);
@@ -359,10 +363,64 @@
   display: inline-block;
 }
 .hexwb .fl {
-  color: var(--red);
+  color: var(--mut);
   font-weight: 700;
 }
-.hexwb .s .fl {
+.hexwb .fl.high {
+  color: var(--red);
+}
+.hexwb .fl.medium {
+  color: var(--amb);
+}
+.hexwb .fn {
+  flex: none;
+  border: 1px solid currentColor;
+  background: none;
+  border-radius: 9px;
+  padding: 0 7px;
+  margin-left: 4px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--amb);
+}
+.hexwb .s .fn {
+  color: inherit;
+}
+.hexwb .hx-save {
+  position: relative;
+}
+.hexwb .hx-save .mn {
+  position: absolute;
+  right: 0;
+  top: 36px;
+  z-index: 30;
+  width: 330px;
+  max-width: 92vw;
+  padding: 5px;
+  background: var(--pn);
+  border: 1px solid var(--ln);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #14213a33;
+}
+.hexwb .hx-save .mn button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  padding: 7px 10px;
+}
+.hexwb .hx-save .mn button:hover:not(:disabled) {
+  background: var(--pn2);
+}
+.hexwb .hx-save .mn span {
+  display: block;
+  color: var(--mut);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.hexwb .s .fl.fl {
   color: inherit;
 }
 .hexwb .hx-tree-msg {

@@ -149,6 +149,14 @@ function newestTimestamp(group: DerivativeJobGroup): number {
   return stamps.length > 0 ? Math.max(...stamps) : 0;
 }
 
+/** No painel hexadecimal o job é a leitura do arquivo; o que cada derivado mostra é recorte dela. */
+function groupProcedure(techniqueId: string, items: Evidence[]): string {
+  if (techniqueId !== "hex_inspector" || new Set(items.map(derivativeProcedure)).size < 2) return derivativeProcedure(items[0]);
+  const parameters = asRecord((items[0].extra_metadata || {}).parameters);
+  const version = asString(parameters.reader_version);
+  return `Leitura hexadecimal${version ? ` · leitor ${version}` : ""}`;
+}
+
 export function groupDerivativesByJob(
   derivatives: Evidence[],
   lookup: Map<string, Evidence>,
@@ -187,7 +195,7 @@ export function groupDerivativesByJob(
       id,
       techniqueId,
       techniqueLabel: techniqueId ? resolveTechniqueLabel(techniqueId) : "Técnica não informada",
-      procedure: derivativeProcedure(first),
+      procedure: groupProcedure(techniqueId, ordered),
       parentIds,
       parentNames: parentIds.map((parentId) => parentDisplayName(parentId, lookup, first)),
       completedAt: completed,

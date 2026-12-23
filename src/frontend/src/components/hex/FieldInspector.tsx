@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { HexNode, PathItem } from "./hexApi";
+import { appleDate, dosDate, fileTime, unixDate } from "./hexDates";
 import { N, STATUS_TEXT, T, hx } from "./hexFormat";
 
 interface Props {
@@ -13,11 +14,6 @@ interface Props {
 }
 
 const BIT_COLORS = ["var(--c-page)", "var(--c-tags)", "var(--c-head)", "var(--c-crc)", "var(--c-seg)", "var(--c-toc)"];
-
-const utc = (seconds: number) => {
-  const date = new Date(seconds * 1000);
-  return Number.isNaN(date.getTime()) ? "fora do intervalo" : `${date.toISOString().slice(0, 19).replace("T", " ")} UTC`;
-};
 
 function valueRows(bytes: Uint8Array, le: boolean): [string, string][] {
   const n = bytes.length;
@@ -36,8 +32,10 @@ function valueRows(bytes: Uint8Array, le: boolean): [string, string][] {
   p("u64", 8, () => v.getBigUint64(0, le).toLocaleString("pt-BR"));
   p("float32", 4, () => v.getFloat32(0, le).toPrecision(6));
   p("float64", 8, () => v.getFloat64(0, le).toPrecision(8));
-  p("Data Unix", 4, () => utc(v.getUint32(0, le)));
-  p("Data MP4", 4, () => utc(v.getUint32(0, le) - 2082844800));
+  p("Data Unix", 4, () => unixDate(v.getUint32(0, le)));
+  p("Data MP4/Apple", 4, () => appleDate(v.getUint32(0, le)));
+  p("Data DOS/ZIP", 4, () => dosDate(v.getUint32(0, le)));
+  p("Data Windows", 8, () => fileTime(v.getBigUint64(0, le)));
   return rows;
 }
 

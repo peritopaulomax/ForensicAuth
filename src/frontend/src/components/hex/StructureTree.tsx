@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { search, type HexNode, type SearchHit } from "./hexApi";
-import { fieldColor, hx } from "./hexFormat";
+import { SEVERITY_TEXT, fieldColor, hx } from "./hexFormat";
 import type { TreeModel, TreeRow } from "./treeModel";
 
 const TH = 26;
@@ -16,6 +16,8 @@ interface Props {
   onExpandAll?: () => void;
   onPick: (node: HexNode) => void;
   onPickHit: (hit: SearchHit) => void;
+  findings: number;
+  onFindings: () => void;
 }
 
 interface FilterRow {
@@ -41,6 +43,8 @@ export default function StructureTree({
   onExpandAll,
   onPick,
   onPickHit,
+  findings,
+  onFindings,
 }: Props) {
   const scRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -206,8 +210,20 @@ export default function StructureTree({
           <span title={node.label} className={isDocument ? `k-${node.type}` : undefined}>
             {node.type === "xml_element" ? `<${node.label}>` : node.label}
           </span>
-          {node.has_finding ? (
-            <span className="fl" title="Contém achado" aria-label="Contém achado">
+          {row.depth === 0 && node.id > 0 && findings ? (
+            <button
+              type="button"
+              className="fn"
+              title="Abrir a lista de achados"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFindings();
+              }}
+            >
+              {findings} {findings === 1 ? "achado" : "achados"}
+            </button>
+          ) : node.finding ? (
+            <span className={`fl ${node.finding}`} title={`Achado neste item. Gravidade: ${SEVERITY_TEXT[node.finding].toLowerCase()}`} aria-label="Achado neste item">
               !
             </span>
           ) : null}
