@@ -1,117 +1,126 @@
 # -*- coding: utf-8 -*-
-"""Extracted from Analise_Opus.ipynb"""
+"""Parser estrutural Ogg/Opus (RFC 3533, RFC 6716, RFC 7845)."""
 
-# --- Cell 0 ---
-import struct
+from __future__ import annotations
+
+import mmap
 import os
-import sys
-from typing import Dict, List, Optional, Tuple, Any
-from dataclasses import dataclass
-from datetime import datetime
+import struct
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ESTRUTURAS DE DADOS
-# ═══════════════════════════════════════════════════════════════════════════
+PARSER_VERSION = "2.0.0"
+SCHEMA_VERSION = 2
+ProgressCb = Optional[Callable[[int, str], None]]
+
+
+def _ogg_crc_table() -> List[int]:
+    table = [0] * 256
+    for i in range(256):
+        r = i << 24
+        for _ in range(8):
+            if r & 0x80000000:
+                r = ((r << 1) ^ 0x04C11DB7) & 0xFFFFFFFF
+            else:
+                r = (r << 1) & 0xFFFFFFFF
+        table[i] = r
+    return table
+
+
+_OGG_CRC_TABLE = _ogg_crc_table()
+
+
+def ogg_crc(data: bytes) -> int:
+    """CRC Ogg: poly 0x04C11DB7, init 0, sem reflexao, sem XOR final."""
+    crc = 0
+    for byte in data:
+        crc = ((crc << 8) ^ _OGG_CRC_TABLE[((crc >> 24) ^ byte) & 0xFF]) & 0xFFFFFFFF
+    return crc
+
+
+def _signed_granule(raw: int) -> int:
+    return -1 if raw == 0xFFFFFFFFFFFFFFFF else raw
+
 
 @dataclass
 class OggPage:
-    """Representa uma página Ogg completa"""
-    offset: int              # Posição no arquivo
-    version: int             # Versão (sempre 0)
-    header_type: int         # Flags: 0x01=cont, 0x02=BOS, 0x04=EOS
-    granule_position: int    # Timestamp (samples @ 48kHz)
-    serial_number: int       # ID do fluxo lógico
-    page_sequence: int       # Número sequencial da página
-    checksum: int            # CRC32
-    segments: List[int]      # Tabela de segmentos
-    data: bytes              # Dados da página
-    
+    offset: int
+    version: int
+    header_type: int
+    granule_position: int
+    serial_number: int
+    page_sequence: int
+    checksum: int
+    segments: List[int]
+    data: bytes
+    crc_computed: int = 0
+    crc_ok: bool = True
+
     @property
     def is_bos(self) -> bool:
-        """Verifica se é página BOS (Beginning of Stream)"""
         return bool(self.header_type & 0x02)
-    
+
     @property
     def is_eos(self) -> bool:
-        """Verifica se é página EOS (End of Stream)"""
         return bool(self.header_type & 0x04)
-    
+
     @property
     def is_continued(self) -> bool:
-        """Verifica se continua pacote anterior"""
         return bool(self.header_type & 0x01)
-    
+
     @property
     def total_size(self) -> int:
-        """Tamanho total da página (header + segments + data)"""
         return 27 + len(self.segments) + len(self.data)
 
 
 @dataclass
 class OpusIDHeader:
-    """Cabeçalho de Identificação Opus (OpusHead)"""
-    version: int             # Versão (sempre 1)
-    channels: int            # Número de canais (1-255)
-    pre_skip: int            # Samples a descartar no início
-    input_sample_rate: int   # Taxa original antes da codificação
-    output_gain: int         # Ganho em dB (Q7.8)
-    channel_mapping: int     # Família de mapeamento
-    
+    version: int
+    channels: int
+    pre_skip: int
+    input_sample_rate: int
+    output_gain: int
+    channel_mapping: int
+
     def get_output_gain_db(self) -> float:
-        """Converte output_gain (Q7.8) para dB"""
         return self.output_gain / 256.0
-    
+
     def get_channel_description(self) -> str:
-        """Retorna descrição do número de canais"""
         if self.channels == 1:
             return "Mono"
-        elif self.channels == 2:
+        if self.channels == 2:
             return "Stereo"
-        else:
-            return f"{self.channels} canais"
-    
+        return f"{self.channels} canais"
+
     def get_sample_rate_description(self) -> str:
-        """Retorna descrição da taxa de amostragem"""
         if self.input_sample_rate == 0:
             return "48000 Hz (padrão)"
-        elif self.input_sample_rate == 8000:
-            return "8000 Hz (telefonia)"
-        elif self.input_sample_rate == 16000:
-            return "16000 Hz (wideband/gravador)"
-        elif self.input_sample_rate == 44100:
-            return "44100 Hz (CD)"
-        elif self.input_sample_rate == 48000:
-            return "48000 Hz (profissional)"
-        else:
-            return f"{self.input_sample_rate} Hz (customizado)"
+        return f"{self.input_sample_rate} Hz"
 
 
 @dataclass
 class OpusCommentHeader:
-    """Cabeçalho de Comentários Opus (OpusTags)"""
-    vendor: str              # String do vendor/encoder
-    comments: Dict[str, str]   # Tags de usuário (TAG=valor)
+    vendor: str
+    comments: Dict[str, str]
+    comments_ordered: List[Dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
 class OpusTOCByte:
-    """Análise do TOC (Table of Contents) byte de um pacote Opus"""
-    toc_value: int           # Valor bruto (0-255)
-    config: int              # Config code (5 bits)
-    stereo: bool             # Stereo flag (1 bit)
-    frame_count_code: int    # Frame count code (2 bits)
-    
+    toc_value: int
+    config: int
+    stereo: bool
+    frame_count_code: int
+
     def get_mode(self) -> str:
-        """Retorna o modo do codec (SILK/Hybrid/CELT)"""
         if self.config < 12:
             return "SILK-only"
-        elif self.config < 16:
+        if self.config < 16:
             return "Hybrid (SILK+CELT)"
-        else:
-            return "CELT-only"
-    
+        return "CELT-only"
+
     def get_bandwidth(self) -> str:
-        """Retorna a bandwidth conforme RFC 6716, tabela de configuracoes."""
         config = self.config
         if 0 <= config <= 3:
             return "Narrowband (8 kHz)"
@@ -132,797 +141,657 @@ class OpusTOCByte:
         if 28 <= config <= 31:
             return "Fullband (48 kHz)"
         return "Unknown"
-    
+
     def get_frame_count(self) -> str:
-        """Retorna descrição do número de frames"""
         codes = {
             0: "1 frame",
             1: "2 frames (igual tamanho)",
             2: "2 frames (tamanhos diferentes)",
-            3: "Código arbitrário (vários frames)"
+            3: "Código arbitrário (vários frames)",
         }
         return codes.get(self.frame_count_code, "Unknown")
 
-# --- Cell 1 ---
+
+def opus_packet_samples(packet: bytes) -> int:
+    if not packet:
+        return 0
+    toc = packet[0]
+    config = (toc >> 3) & 0x1F
+    code = toc & 0x03
+    if config < 12:
+        frame = [480, 960, 1920, 2880][config % 4]
+    elif config < 16:
+        frame = 480 if (config % 2 == 0) else 960
+    else:
+        frame = [120, 240, 480, 960][config % 4]
+    if code == 0:
+        frames = 1
+    elif code in (1, 2):
+        frames = 2
+    else:
+        if len(packet) < 2:
+            return 0
+        frames = packet[1] & 0x3F
+    return min(frames * frame, 5760)
+
+
 class OggOpusAnalyzer:
-    """
-    Analisador forense completo de arquivos Ogg/Opus
-    """
-    
-    def __init__(self, filepath: str):
-        """
-        Inicializa o analisador com o caminho do arquivo
-        
-        Args:
-            filepath: Caminho do arquivo .opus
-        """
+    def __init__(self, filepath: str, progress_cb: ProgressCb = None):
         self.filepath = filepath
-        
-        # Verificar se arquivo existe
         if not os.path.exists(filepath):
             raise FileNotFoundError(f"Arquivo não encontrado: {filepath}")
-        
-        # Informações básicas do arquivo
         self.filename = os.path.basename(filepath)
         self.filesize = os.path.getsize(filepath)
-        
-        # Estruturas extraídas
+        self.progress_cb = progress_cb
         self.pages: List[OggPage] = []
         self.id_header: Optional[OpusIDHeader] = None
         self.comment_header: Optional[OpusCommentHeader] = None
-        self.toc_analysis: List[OpusTOCByte] = []  # TOC bytes dos pacotes de áudio
-        
-        # Resultados da análise
+        self.toc_analysis: List[OpusTOCByte] = []
+        self.packets: List[Dict[str, Any]] = []
         self.warnings: List[str] = []
         self.errors: List[str] = []
+        self.findings_v2: List[Dict[str, Any]] = []
+        self.regions: List[Dict[str, Any]] = []
+        self.coverage: Dict[str, Any] = {}
         self.duration_seconds: Optional[float] = None
-    
-    
-    # ═══════════════════════════════════════════════════════════════════════
-    # PARSING DE PÁGINAS OGG
-    # ═══════════════════════════════════════════════════════════════════════
-    
-    def parse_all_pages(self, f) -> None:
-        """
-        Lê todas as páginas Ogg do arquivo
-        
-        Args:
-            f: File handle aberto em modo 'rb'
-        """
-        while True:
-            page = self.parse_single_page(f)
-            if page is None:
-                break
-            self.pages.append(page)
-    
-    
+        self.first_toc: Optional[int] = None
+        self.parser_version = PARSER_VERSION
+        self.schema_version = SCHEMA_VERSION
+
+    def _progress(self, offset: int, *, force: bool = False) -> None:
+        if not self.progress_cb or not self.filesize:
+            return
+        now = time.monotonic()
+        last_off = getattr(self, "_progress_offset", -1)
+        last_t = getattr(self, "_progress_time", 0.0)
+        if not force and offset - last_off < (1 << 16) and (now - last_t) < 0.25:
+            return
+        self._progress_offset = offset
+        self._progress_time = now
+        pct = min(99, int(100 * offset / self.filesize))
+        self.progress_cb(pct, "Varrendo páginas Ogg")
+
+    def _finding(
+        self,
+        code: str,
+        severity: str,
+        message: str,
+        ranges: Optional[List[List[int]]] = None,
+        nature: str = "fact",
+        causes: Optional[List[str]] = None,
+        validated: bool = True,
+    ) -> None:
+        item = {
+            "code": code,
+            "severity": severity,
+            "nature": nature,
+            "ranges": ranges or [],
+            "message": message,
+            "possible_causes": causes or [],
+            "validated": validated,
+        }
+        self.findings_v2.append(item)
+        if severity == "high":
+            self.errors.append(message)
+        elif severity in {"medium", "low"}:
+            self.warnings.append(message)
+
     def parse_single_page(self, f) -> Optional[OggPage]:
-        """
-        Lê uma única página Ogg do arquivo
-        
-        Args:
-            f: File handle aberto em modo 'rb'
-        
-        Returns:
-            OggPage ou None se não houver mais páginas
-        """
-        start_offset = f.tell()
-        
-        # Buscar capture pattern "OggS"
-        capture = f.read(4)
-        if len(capture) < 4:
+        """Compatível com audio_probe: lê uma página na posição atual."""
+        page, status, _ = self._read_page_at(f, f.tell() if hasattr(f, "tell") else 0, getattr(f, "seek", None) and None)
+        if status == "eof":
             return None
-        
-        if capture != b'OggS':
-            # Não é uma página Ogg válida
-            return None
-        
-        # Ler restante do header (23 bytes)
-        try:
-            version = struct.unpack('B', f.read(1))[0]
-            header_type = struct.unpack('B', f.read(1))[0]
-            granule_raw = struct.unpack('<Q', f.read(8))[0]
-            granule_position = -1 if granule_raw == 0xFFFFFFFFFFFFFFFF else granule_raw
-            serial_number = struct.unpack('<I', f.read(4))[0]
-            page_sequence = struct.unpack('<I', f.read(4))[0]
-            checksum = struct.unpack('<I', f.read(4))[0]
-            num_segments = struct.unpack('B', f.read(1))[0]
-        except struct.error:
-            return None
-        
-        # Ler segment table
-        segment_table = []
-        try:
-            for _ in range(num_segments):
-                segment_table.append(struct.unpack('B', f.read(1))[0])
-        except struct.error:
-            return None
-        
-        # Ler dados
-        data_size = sum(segment_table)
-        data = f.read(data_size)
-        
-        if len(data) < data_size:
-            # Arquivo truncado
-            self.errors.append(f"Página em offset {start_offset}: dados truncados")
-            return None
-        
-        return OggPage(
-            offset=start_offset,
+        return page
+
+    def _read_page_at(self, data, offset: int, _unused=None):
+        if hasattr(data, "read") and hasattr(data, "seek") and not isinstance(data, (bytes, bytearray, memoryview, mmap.mmap)):
+            # file-like fallback for audio_probe
+            f = data
+            start = f.tell()
+            capture = f.read(4)
+            if len(capture) < 4:
+                return None, "eof", start
+            if capture != b"OggS":
+                return None, "invalid", start
+            try:
+                version = struct.unpack("B", f.read(1))[0]
+                header_type = struct.unpack("B", f.read(1))[0]
+                granule = _signed_granule(struct.unpack("<Q", f.read(8))[0])
+                serial = struct.unpack("<I", f.read(4))[0]
+                sequence = struct.unpack("<I", f.read(4))[0]
+                checksum = struct.unpack("<I", f.read(4))[0]
+                nsegs = struct.unpack("B", f.read(1))[0]
+                segments = [struct.unpack("B", f.read(1))[0] for _ in range(nsegs)]
+            except struct.error:
+                return None, "truncated", start
+            body_len = sum(segments)
+            body = f.read(body_len)
+            if len(body) < body_len:
+                return None, "truncated", start
+            page_bytes = (
+                b"OggS"
+                + struct.pack("<B", version)
+                + struct.pack("<B", header_type)
+                + struct.pack("<Q", granule & 0xFFFFFFFFFFFFFFFF)
+                + struct.pack("<I", serial)
+                + struct.pack("<I", sequence)
+                + struct.pack("<I", 0)
+                + struct.pack("<B", nsegs)
+                + bytes(segments)
+                + body
+            )
+            computed = ogg_crc(page_bytes)
+            page = OggPage(
+                offset=start,
+                version=version,
+                header_type=header_type,
+                granule_position=granule,
+                serial_number=serial,
+                page_sequence=sequence,
+                checksum=checksum,
+                segments=segments,
+                data=body,
+                crc_computed=computed,
+                crc_ok=computed == checksum,
+            )
+            return page, "ok", start
+
+        buf = data
+        size = len(buf)
+        if offset >= size:
+            return None, "eof", offset
+        if offset + 27 > size:
+            return None, "truncated", offset
+        if buf[offset : offset + 4] != b"OggS":
+            return None, "invalid", offset
+        version = buf[offset + 4]
+        header_type = buf[offset + 5]
+        granule = _signed_granule(struct.unpack("<Q", buf[offset + 6 : offset + 14])[0])
+        serial = struct.unpack("<I", buf[offset + 14 : offset + 18])[0]
+        sequence = struct.unpack("<I", buf[offset + 18 : offset + 22])[0]
+        checksum = struct.unpack("<I", buf[offset + 22 : offset + 26])[0]
+        nsegs = buf[offset + 26]
+        header_len = 27 + nsegs
+        if offset + header_len > size:
+            return None, "truncated", offset
+        segments = list(buf[offset + 27 : offset + header_len])
+        body_len = sum(segments)
+        page_end = offset + header_len + body_len
+        if page_end > size:
+            return None, "truncated", offset
+        page_bytes = bytearray(buf[offset:page_end])
+        page_bytes[22:26] = b"\x00\x00\x00\x00"
+        computed = ogg_crc(bytes(page_bytes))
+        page = OggPage(
+            offset=offset,
             version=version,
             header_type=header_type,
-            granule_position=granule_position,
-            serial_number=serial_number,
-            page_sequence=page_sequence,
+            granule_position=granule,
+            serial_number=serial,
+            page_sequence=sequence,
             checksum=checksum,
-            segments=segment_table,
-            data=data
+            segments=segments,
+            data=bytes(buf[offset + header_len : page_end]),
+            crc_computed=computed,
+            crc_ok=computed == checksum,
         )
-    
-    
-    # ═══════════════════════════════════════════════════════════════════════
-    # PARSING DE HEADERS OPUS
-    # ═══════════════════════════════════════════════════════════════════════
-    
-    def parse_id_header(self) -> Optional[OpusIDHeader]:
-        """
-        Extrai e valida o ID Header (OpusHead) da primeira página
-        
-        Returns:
-            OpusIDHeader ou None se não encontrado/inválido
-        """
-        if not self.pages:
-            self.errors.append("Nenhuma página Ogg encontrada")
-            return None
-        
-        first_page = self.pages[0]
-        
-        # Validar BOS
-        if not first_page.is_bos:
-            self.errors.append("Primeira página não tem flag BOS")
-        
-        # Validar granule position
-        if first_page.granule_position != 0:
-            self.warnings.append(f"Primeira página tem granule_position != 0: {first_page.granule_position}")
-        
-        # Verificar magic signature "OpusHead"
-        if not first_page.data.startswith(b'OpusHead'):
-            self.errors.append("Primeira página não contém 'OpusHead'")
-            return None
-        
-        # Verificar tamanho mínimo (19 bytes)
-        if len(first_page.data) < 19:
-            self.errors.append(f"OpusHead truncado: apenas {len(first_page.data)} bytes")
-            return None
-        
-        # Extrair campos
-        try:
-            version = struct.unpack('B', first_page.data[8:9])[0]
-            channels = struct.unpack('B', first_page.data[9:10])[0]
-            pre_skip = struct.unpack('<H', first_page.data[10:12])[0]
-            input_sample_rate = struct.unpack('<I', first_page.data[12:16])[0]
-            output_gain = struct.unpack('<h', first_page.data[16:18])[0]
-            channel_mapping = struct.unpack('B', first_page.data[18:19])[0]
-        except struct.error as e:
-            self.errors.append(f"Erro ao parsear OpusHead: {e}")
-            return None
-        
-        # Validar versão
-        if version != 1:
-            self.warnings.append(f"OpusHead versão não padrão: {version} (esperado: 1)")
-        
-        # Validar canais
-        if channels == 0:
-            self.errors.append("Número de canais inválido: 0")
-        
-        # Análise forense do pre-skip
-        if pre_skip == 104:
-            # Assinatura confirmada do WhatsApp Android!
-            pass  # Isso é tratado em identify_origin()
-        elif pre_skip == 312:
-            # Valor típico da libopus/FFmpeg padrão
-            pass
-        elif pre_skip == 120:
-            # Valor típico de alguns encoders alternativos
-            pass
-        else:
-            self.warnings.append(
-                f"Pre-skip não padrão: {pre_skip} (WhatsApp Android=104, libopus=312, outros=120)"
+        return page, "ok", page_end
+
+    def parse_all_pages(self, f=None) -> None:
+        self.pages = []
+        self.regions = []
+        with open(self.filepath, "rb") as handle:
+            if self.filesize == 0:
+                self.coverage = {
+                    "scanned_bytes": 0,
+                    "recognized_bytes": 0,
+                    "unrecognized_bytes": 0,
+                    "complete": True,
+                    "stop_reason": None,
+                }
+                return
+            mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                self._scan_mmap(mm)
+            finally:
+                mm.close()
+
+    def _scan_mmap(self, mm: mmap.mmap) -> None:
+        size = self.filesize
+        offset = 0
+        recognized = 0
+        self._progress(0, force=True)
+        while offset < size:
+            self._progress(offset)
+            page, status, end = self._read_page_at(mm, offset)
+            if status == "ok" and page is not None:
+                self.pages.append(page)
+                kind = "ogg_pages"
+                self.regions.append(
+                    {"start": offset, "length": page.total_size, "kind": kind, "status": "recognized"}
+                )
+                recognized += page.total_size
+                if not page.crc_ok:
+                    self._finding(
+                        "OGG_CRC",
+                        "high",
+                        f"CRC da página em {page.offset} não confere: gravado {page.checksum}, calculado {page.crc_computed}",
+                        [[page.offset, page.total_size]],
+                        causes=["byte alterado", "página regravada sem CRC", "corrupção"],
+                    )
+                offset = page.offset + page.total_size
+                continue
+            if status == "truncated":
+                length = size - offset
+                self.regions.append(
+                    {"start": offset, "length": length, "kind": "truncated", "status": "unrecognized"}
+                )
+                self._finding(
+                    "OGG_TRUNCATED",
+                    "medium",
+                    f"Página incompleta a partir do byte {offset}",
+                    [[offset, length]],
+                )
+                offset = size
+                break
+            # invalid: gap until next OggS whose CRC matches, else next OggS with reservation
+            nxt = mm.find(b"OggS", offset + 1)
+            chosen = None
+            chosen_end = None
+            search = nxt
+            while search != -1:
+                cand, cand_status, cand_end = self._read_page_at(mm, search)
+                if cand_status == "ok" and cand is not None and cand.crc_ok:
+                    chosen, chosen_end = cand, cand_end
+                    break
+                if cand_status == "ok" and cand is not None and chosen is None:
+                    chosen, chosen_end = cand, cand_end
+                search = mm.find(b"OggS", search + 1)
+            gap_end = chosen.offset if chosen is not None else size
+            if gap_end > offset:
+                kind = "trailing" if chosen is None and self.pages else "gap"
+                code = "OGG_TRAILING" if kind == "trailing" else "OGG_GAP"
+                self.regions.append(
+                    {"start": offset, "length": gap_end - offset, "kind": kind, "status": "unrecognized"}
+                )
+                self._finding(
+                    code,
+                    "high",
+                    f"{gap_end - offset} bytes não reconhecidos a partir de {offset}",
+                    [[offset, gap_end - offset]],
+                    causes=["dados anexados", "inserção", "corrupção", "formato proprietário"],
+                )
+            if chosen is None:
+                offset = size
+                break
+            offset = chosen.offset
+        self._finalize_regions(recognized)
+
+    def _finalize_regions(self, recognized: int) -> None:
+        # merge adjacent recognized pages into one region for the contract sample style
+        merged: List[Dict[str, Any]] = []
+        for region in self.regions:
+            if (
+                merged
+                and region["status"] == merged[-1]["status"]
+                and region["kind"] == merged[-1]["kind"]
+                and merged[-1]["start"] + merged[-1]["length"] == region["start"]
+            ):
+                merged[-1]["length"] += region["length"]
+            else:
+                merged.append(dict(region))
+        if not merged and self.filesize:
+            merged = [{"start": 0, "length": self.filesize, "kind": "unrecognized", "status": "unrecognized"}]
+        self.regions = merged
+        scanned = sum(r["length"] for r in self.regions)
+        unrecognized = sum(r["length"] for r in self.regions if r["status"] != "recognized")
+        self.coverage = {
+            "scanned_bytes": scanned,
+            "recognized_bytes": recognized,
+            "unrecognized_bytes": unrecognized,
+            "complete": scanned == self.filesize,
+            "stop_reason": None if scanned == self.filesize else "varredura incompleta",
+        }
+
+    def _reassemble_packets(self) -> None:
+        self.packets = []
+        current = bytearray()
+        ranges: List[List[int]] = []
+        open_packet = False
+        for page in self.pages:
+            pos = 0
+            if page.is_continued and not open_packet and current:
+                open_packet = True
+            for seg in page.segments:
+                chunk = page.data[pos : pos + seg]
+                abs_start = page.offset + 27 + len(page.segments) + pos
+                current.extend(chunk)
+                if seg:
+                    ranges.append([abs_start, seg])
+                open_packet = True
+                pos += seg
+                if seg < 255:
+                    self.packets.append({"data": bytes(current), "ranges": ranges})
+                    current = bytearray()
+                    ranges = []
+                    open_packet = False
+            # continuation flag vs segments
+            ends_with_continue = bool(page.segments) and page.segments[-1] == 255
+            # flag is about THIS page starting with continuation, checked below
+        if current:
+            self.packets.append({"data": bytes(current), "ranges": ranges, "incomplete": True})
+            self._finding(
+                "OGG_TRUNCATED",
+                "medium",
+                "Pacote incompleto no fim do fluxo",
+                ranges,
             )
-        
+        # continuation flag check
+        prev_continues = False
+        for i, page in enumerate(self.pages):
+            if page.is_continued != prev_continues:
+                self._finding(
+                    "OGG_CONT_FLAG",
+                    "medium",
+                    f"Flag de continuação da página {i} não condiz com os segmentos anteriores",
+                    [[page.offset, page.total_size]],
+                )
+            prev_continues = bool(page.segments) and page.segments[-1] == 255
+
+    def parse_id_header(self) -> Optional[OpusIDHeader]:
+        if not self.packets and self.pages:
+            self._reassemble_packets()
+        if not self.packets:
+            if self.pages:
+                payload = self.pages[0].data
+            else:
+                self.errors.append("Nenhuma página Ogg encontrada")
+                return None
+        else:
+            payload = self.packets[0]["data"]
+        if not self.pages[0].is_bos:
+            self.errors.append("Primeira página não tem flag BOS")
+        if not payload.startswith(b"OpusHead") or len(payload) < 19:
+            self.errors.append("Primeiro pacote não contém OpusHead válido")
+            return None
+        version = payload[8]
+        channels = payload[9]
+        pre_skip = struct.unpack("<H", payload[10:12])[0]
+        input_sample_rate = struct.unpack("<I", payload[12:16])[0]
+        output_gain = struct.unpack("<h", payload[16:18])[0]
+        channel_mapping = payload[18]
         self.id_header = OpusIDHeader(
             version=version,
             channels=channels,
             pre_skip=pre_skip,
             input_sample_rate=input_sample_rate,
             output_gain=output_gain,
-            channel_mapping=channel_mapping
+            channel_mapping=channel_mapping,
         )
-        
+        if channel_mapping != 0 and len(payload) >= 21:
+            # family with extra table: record as recognized but not fully interpreted
+            pass
         return self.id_header
-    
-    
+
     def parse_comment_header(self) -> Optional[OpusCommentHeader]:
-        """
-        Extrai e valida o Comment Header (OpusTags) da segunda página
-        
-        Returns:
-            OpusCommentHeader ou None se não encontrado/inválido
-        """
-        if len(self.pages) < 2:
-            self.errors.append("Segunda página não encontrada (Comment Header)")
+        if len(self.packets) < 2:
+            self.errors.append("Pacote OpusTags não encontrado")
             return None
-        
-        second_page = self.pages[1]
-        
-        # Validar granule position
-        if second_page.granule_position != 0:
-            self.warnings.append(f"Segunda página tem granule_position != 0: {second_page.granule_position}")
-        
-        # Verificar magic signature "OpusTags"
-        if not second_page.data.startswith(b'OpusTags'):
-            self.errors.append("Segunda página não contém 'OpusTags'")
+        payload = self.packets[1]["data"]
+        if not payload.startswith(b"OpusTags"):
+            self.errors.append("Segundo pacote não contém OpusTags")
             return None
-        
-        offset = 8  # Pular "OpusTags"
-        
-        try:
-            # Ler vendor string
-            vendor_length = struct.unpack('<I', second_page.data[offset:offset+4])[0]
+        offset = 8
+        if offset + 4 > len(payload):
+            self.errors.append("OpusTags: vendor string truncada")
+            return None
+        vendor_length = struct.unpack("<I", payload[offset : offset + 4])[0]
+        offset += 4
+        if vendor_length > 1_000_000 or offset + vendor_length > len(payload):
+            self.errors.append("OpusTags: vendor string truncada")
+            return None
+        vendor = payload[offset : offset + vendor_length].decode("utf-8", errors="replace")
+        offset += vendor_length
+        if offset + 4 > len(payload):
+            self.errors.append("OpusTags: contador de comentários truncado")
+            return None
+        count = struct.unpack("<I", payload[offset : offset + 4])[0]
+        offset += 4
+        comments: Dict[str, str] = {}
+        ordered: List[Dict[str, str]] = []
+        for i in range(min(count, 10000)):
+            if offset + 4 > len(payload):
+                self.warnings.append(f"OpusTags: comentário {i+1} truncado")
+                break
+            length = struct.unpack("<I", payload[offset : offset + 4])[0]
             offset += 4
-            
-            if offset + vendor_length > len(second_page.data):
-                self.errors.append("OpusTags: vendor string truncada")
-                return None
-            
-            vendor_string = second_page.data[offset:offset+vendor_length].decode('utf-8', errors='replace')
-            offset += vendor_length
-            
-            # Ler número de comentários
-            if offset + 4 > len(second_page.data):
-                self.errors.append("OpusTags: contador de comentários truncado")
-                return None
-            
-            num_comments = struct.unpack('<I', second_page.data[offset:offset+4])[0]
-            offset += 4
-            
-            # Ler comentários
-            comments = {}
-            for i in range(num_comments):
-                if offset + 4 > len(second_page.data):
-                    self.warnings.append(f"OpusTags: comentário {i+1} truncado")
-                    break
-                
-                comment_length = struct.unpack('<I', second_page.data[offset:offset+4])[0]
-                offset += 4
-                
-                if offset + comment_length > len(second_page.data):
-                    self.warnings.append(f"OpusTags: comentário {i+1} truncado")
-                    break
-                
-                comment_string = second_page.data[offset:offset+comment_length].decode('utf-8', errors='replace')
-                offset += comment_length
-                
-                # Separar TAG=valor
-                if '=' in comment_string:
-                    tag, value = comment_string.split('=', 1)
-                    comments[tag.upper()] = value
-                else:
-                    comments[f"_UNKNOWN_{i}"] = comment_string
-            
-        except struct.error as e:
-            self.errors.append(f"Erro ao parsear OpusTags: {e}")
-            return None
-        
-        self.comment_header = OpusCommentHeader(
-            vendor=vendor_string,
-            comments=comments
-        )
-        
+            if length > 1_000_000 or offset + length > len(payload):
+                self.warnings.append(f"OpusTags: comentário {i+1} truncado")
+                break
+            text = payload[offset : offset + length].decode("utf-8", errors="replace")
+            offset += length
+            if "=" in text:
+                tag, value = text.split("=", 1)
+                ordered.append({"tag": tag, "value": value})
+                comments[tag.upper()] = value
+            else:
+                ordered.append({"tag": f"_UNKNOWN_{i}", "value": text})
+                comments[f"_UNKNOWN_{i}"] = text
+        self.comment_header = OpusCommentHeader(vendor=vendor, comments=comments, comments_ordered=ordered)
         return self.comment_header
-    
-    
-    # ═══════════════════════════════════════════════════════════════════════
-    # ANÁLISE FORENSE
-    # ═══════════════════════════════════════════════════════════════════════
-    
+
     def analyze_serial_number(self) -> Dict[str, Any]:
-        """
-        Analisa o serial number para identificar assinaturas específicas
-        
-        Returns:
-            Dicionário com informações sobre o serial number
-        """
         if not self.pages:
             return {}
-        
         serial = self.pages[0].serial_number
-        
         result = {
-            'serial_number': serial,
-            'serial_hex': f"0x{serial:08X}",
-            'platform_signature': None,
-            'confidence': 'Desconhecida'
+            "serial_number": serial,
+            "serial_hex": f"0x{serial:08X}",
+            "platform_signature": None,
+            "confidence": "insuficiente",
+            "validated": False,
+            "note": "Assinatura não validada; valor isolado não eleva confiança.",
         }
-        
-        # Detectar assinaturas conhecidas
-        if serial == 0x00000000:
-            result['platform_signature'] = 'WhatsApp Android'
-            result['confidence'] = 'ALTA'
-            result['note'] = 'Serial number zero é assinatura do WhatsApp Android'
-        
-        elif serial == 0x00000064:  # 100 decimal
-            result['platform_signature'] = 'WhatsApp iOS (iPhone/iPad)'
-            result['confidence'] = 'ALTA'
-            result['note'] = 'Serial number 0x00000064 (100 decimal) é assinatura do WhatsApp iOS (pre-skip 312)'
-        
+        if serial == 0:
+            result["platform_signature"] = "compatível com WhatsApp Android (não validada)"
+        elif serial == 100:
+            result["platform_signature"] = "compatível com WhatsApp iOS (não validada)"
         else:
-            result['platform_signature'] = 'Outro encoder (serial aleatório)'
-            result['confidence'] = 'Baixa'
-            result['note'] = 'Serial number aleatório indica encoder padrão (FFmpeg, libopus, etc.)'
-        
+            result["platform_signature"] = "serial sem correspondência validada"
         return result
-    
-    
+
     def validate_structure(self) -> None:
-        """
-        Valida a estrutura do arquivo conforme RFC 7845
-        """
         if not self.pages:
             return
-        
-        # 1. Verificar serial number consistente
-        if len(self.pages) > 1:
-            first_serial = self.pages[0].serial_number
-            for i, page in enumerate(self.pages[1:], start=1):
-                if page.serial_number != first_serial:
-                    self.errors.append(
-                        f"Página {i}: serial_number muda de {first_serial:08X} para {page.serial_number:08X} (CONCATENAÇÃO?)"
-                    )
-        
-        # 2. Verificar page_sequence contínuo
+        current_serial = self.pages[0].serial_number
+        expected_seq = self.pages[0].page_sequence
         for i, page in enumerate(self.pages):
-            if page.page_sequence != i:
-                self.errors.append(
-                    f"Página {i}: page_sequence esperado {i}, encontrado {page.page_sequence} (PÁGINAS FALTANDO?)"
+            if page.serial_number != current_serial:
+                self._finding(
+                    "OGG_SERIAL",
+                    "high",
+                    f"Novo fluxo lógico: serial {current_serial:08X} -> {page.serial_number:08X} na página {i}",
+                    [[page.offset, page.total_size]],
+                    causes=["arquivo encadeado", "concatenação"],
                 )
-        
-        # 3. Verificar granule_position crescente; -1 = nenhum pacote termina na pagina
+                current_serial = page.serial_number
+                expected_seq = page.page_sequence
+            if page.page_sequence != expected_seq:
+                self._finding(
+                    "OGG_SEQ",
+                    "high",
+                    f"Quebra de sequência na página {i}: esperado {expected_seq}, encontrado {page.page_sequence}",
+                    [[page.offset, page.total_size]],
+                )
+            expected_seq = page.page_sequence + 1
         prev_granule = -1
         for i, page in enumerate(self.pages):
             if page.granule_position == -1:
                 continue
-            if prev_granule != -1 and page.granule_position < prev_granule:
-                self.errors.append(
-                    f"Página {i}: granule_position DECRESCENTE ({prev_granule} -> {page.granule_position})"
+            if prev_granule != -1 and page.granule_position < prev_granule and page.serial_number == self.pages[i - 1].serial_number:
+                self._finding(
+                    "OPUS_GRANULE_BACK",
+                    "high",
+                    f"Granule recua na página {i}: {prev_granule} -> {page.granule_position}",
+                    [[page.offset, page.total_size]],
                 )
             prev_granule = page.granule_position
-        
-        # 4. Verificar apenas uma página BOS
-        bos_count = sum(1 for page in self.pages if page.is_bos)
-        if bos_count != 1:
-            self.errors.append(f"Arquivo tem {bos_count} páginas BOS (esperado: 1)")
-        
-        # 5. Verificar apenas uma página EOS
-        eos_count = sum(1 for page in self.pages if page.is_eos)
-        if eos_count != 1:
-            self.warnings.append(f"Arquivo tem {eos_count} páginas EOS (esperado: 1)")
-        
-        # 6. Verificar se EOS é a última página
-        if eos_count == 1:
-            last_eos_index = None
-            for i, page in enumerate(self.pages):
-                if page.is_eos:
-                    last_eos_index = i
-            
-            if last_eos_index != len(self.pages) - 1:
-                self.errors.append(
-                    f"Página EOS não é a última (índice {last_eos_index} de {len(self.pages)-1})"
-                )
-    
-    
-    def analyze_audio_packets(self) -> None:
-        """
-        Analisa os pacotes de áudio (páginas 3+) e extrai TOC bytes
-        """
-        # Páginas de áudio começam após ID Header (pág 1) e Comment Header (pág 2)
-        if len(self.pages) < 3:
-            return
-        
-        for i, page in enumerate(self.pages[2:], start=2):
-            # Cada página pode conter múltiplos pacotes Opus
-            # Por simplicidade, analisamos o primeiro byte de cada página
-            if len(page.data) > 0:
-                toc_byte = page.data[0]
-                
-                # Decodificar TOC byte
-                config = (toc_byte >> 3) & 0x1F      # Bits 7-3
-                stereo = bool((toc_byte >> 2) & 0x01) # Bit 2
-                frame_count_code = toc_byte & 0x03    # Bits 1-0
-                
-                toc = OpusTOCByte(
-                    toc_value=toc_byte,
-                    config=config,
-                    stereo=stereo,
-                    frame_count_code=frame_count_code
-                )
-                
-                self.toc_analysis.append(toc)
+        eos_count = sum(1 for p in self.pages if p.is_eos)
+        if eos_count == 0:
+            self._finding(
+                "OPUS_NO_EOS",
+                "info",
+                "Fluxo sem marca de fim (EOS)",
+                [],
+                causes=["gravação interrompida"],
+            )
 
-                # Mudanca de TOC e estatistica, nao alerta: o encoder pode alternar modos.
-                if i == 2:  # Primeira página de áudio
-                    self.first_toc = toc_byte
-    
-    
+    def analyze_audio_packets(self) -> None:
+        self.toc_analysis = []
+        audio_index = 0
+        prev_mode = None
+        for pkt in self.packets:
+            payload = pkt["data"]
+            if payload.startswith(b"OpusHead") or payload.startswith(b"OpusTags"):
+                continue
+            if not payload:
+                continue
+            toc_byte = payload[0]
+            toc = OpusTOCByte(
+                toc_value=toc_byte,
+                config=(toc_byte >> 3) & 0x1F,
+                stereo=bool((toc_byte >> 2) & 0x01),
+                frame_count_code=toc_byte & 0x03,
+            )
+            self.toc_analysis.append(toc)
+            if audio_index == 0:
+                self.first_toc = toc_byte
+                prev_mode = (toc.get_mode(), toc.get_bandwidth())
+            else:
+                mode = (toc.get_mode(), toc.get_bandwidth())
+                if mode != prev_mode:
+                    self.findings_v2.append(
+                        {
+                            "code": "OPUS_MODE_CHANGE",
+                            "severity": "info",
+                            "nature": "fact",
+                            "ranges": pkt.get("ranges") or [],
+                            "message": f"Mudança de modo/largura de banda para {mode[0]} / {mode[1]}",
+                            "possible_causes": ["adaptação legítima do codificador"],
+                            "validated": True,
+                        }
+                    )
+                    prev_mode = mode
+            audio_index += 1
+
     def calculate_duration(self) -> Optional[float]:
-        """
-        Calcula a duração do áudio baseada na última granule_position
-        
-        Returns:
-            Duração em segundos, ou None se não puder calcular
-        """
         if not self.pages:
             return None
-        
-        # Última granule position = total de samples @ 48kHz
-        last_granule = self.pages[-1].granule_position
-        
-        if last_granule == 0:
+        last_granule = None
+        for page in reversed(self.pages):
+            if page.granule_position not in (0, -1):
+                last_granule = page.granule_position
+                break
+        if last_granule is None:
             return None
-        
-        # Pre-skip deve ser descontado
         pre_skip = self.id_header.pre_skip if self.id_header else 0
-        
-        # Duração = (samples - pre_skip) / 48000
-        effective_samples = last_granule - pre_skip
-        duration = effective_samples / 48000.0
-        
-        self.duration_seconds = duration
-        return duration
-    
-    
+        self.duration_seconds = max(0, last_granule - pre_skip) / 48000.0
+        return self.duration_seconds
+
     def identify_origin(self) -> Dict[str, Any]:
-        """
-        Tenta identificar a origem/encoder do arquivo
-        
-        Returns:
-            Dicionário com informações de origem
-        """
-        origin_info = {
-            'vendor': None,
-            'encoder_type': 'Desconhecido',
-            'likely_source': 'Desconhecido',
-            'confidence': 'Baixa',
-            'platform_hint': None
+        origin = {
+            "vendor": self.comment_header.vendor if self.comment_header else None,
+            "encoder_type": "Desconhecido",
+            "likely_source": "Desconhecido",
+            "confidence": "insuficiente",
+            "platform_hint": None,
+            "favorable": [],
+            "contrary": [],
+            "reference": "reference_data/container_signatures/opus.yaml",
+            "validated": False,
         }
-        
-        if not self.comment_header:
-            return origin_info
-        
-        vendor = self.comment_header.vendor.lower()
-        origin_info['vendor'] = self.comment_header.vendor
-        
-        # Análise do vendor string
-        if 'whatsapp' in vendor:
-            origin_info['encoder_type'] = 'WhatsApp'
-            origin_info['likely_source'] = 'Mensagem de voz WhatsApp'
-            origin_info['confidence'] = 'Alta'
-            
-            # Tentar identificar plataforma pelo pre-skip
-            if self.id_header:
-                pre_skip = self.id_header.pre_skip
-                if pre_skip == 104:
-                    origin_info['platform_hint'] = 'Android (assinatura confirmada: pre-skip=104) 🚨'
-                    origin_info['confidence'] = 'Muito Alta'
-                elif pre_skip == 312:
-                    # Pre-skip 312 sozinho não distingue (é o padrão libopus)
-                    # Precisa combinar com serial number para identificar iOS
-                    origin_info['platform_hint'] = 'iOS usa pre-skip 312 (padrão), verificar serial number'
-                    origin_info['confidence'] = 'Média'
-                elif pre_skip == 120:
-                    origin_info['platform_hint'] = 'Encoder alternativo'
-                else:
-                    origin_info['platform_hint'] = f'Atípico: pre-skip={pre_skip} (investigar!)'
-                    self.warnings.append(
-                        f"Pre-skip não padrão ({pre_skip}): pode indicar encoder customizado ou manipulação"
-                    )
-        
-        elif 'telegram' in vendor:
-            origin_info['encoder_type'] = 'Telegram'
-            origin_info['likely_source'] = 'Mensagem de voz Telegram'
-            origin_info['confidence'] = 'Alta'
-        
-        elif 'discord' in vendor:
-            origin_info['encoder_type'] = 'Discord'
-            origin_info['likely_source'] = 'Gravação/transmissão Discord'
-            origin_info['confidence'] = 'Alta'
-        
-        elif 'libopus' in vendor or 'opus' in vendor:
-            origin_info['encoder_type'] = f'libopus ({vendor})'
-            origin_info['likely_source'] = 'Encoder padrão ou FFmpeg'
-            origin_info['confidence'] = 'Média'
-        
-        elif 'ffmpeg' in vendor or 'lavf' in vendor:
-            origin_info['encoder_type'] = 'FFmpeg'
-            origin_info['likely_source'] = 'Conversão/processamento via FFmpeg'
-            origin_info['confidence'] = 'Alta'
-        
-        # Análise do sample rate (ID Header)
-        if self.id_header:
-            sr = self.id_header.input_sample_rate
-            
-            if sr == 8000:
-                origin_info['likely_source'] += ' (telefonia/VoIP)'
-            elif sr == 16000:
-                origin_info['likely_source'] += ' (wideband/gravador básico)'
-            elif sr == 44100:
-                origin_info['likely_source'] += ' (CD/música)'
-            elif sr == 48000:
-                origin_info['likely_source'] += ' (profissional/vídeo)'
-        
-        return origin_info
-    
-    
-    # ═══════════════════════════════════════════════════════════════════════
-    # RELATÓRIO 
-    # ═══════════════════════════════════════════════════════════════════════
-    
+        vendor = (origin["vendor"] or "").lower()
+        serial = self.pages[0].serial_number if self.pages else None
+        pre_skip = self.id_header.pre_skip if self.id_header else None
+        if "whatsapp" in vendor:
+            origin["favorable"].append("vendor contém whatsapp")
+            origin["encoder_type"] = "WhatsApp"
+        if pre_skip == 104:
+            origin["favorable"].append("pre-skip 104 (não validado)")
+        if serial == 0:
+            origin["favorable"].append("serial 0 (não validado)")
+        if serial == 100:
+            origin["favorable"].append("serial 100 (não validado)")
+        if origin["favorable"]:
+            origin["confidence"] = "compatível"
+            origin["likely_source"] = "compatível com origem declarada; assinatura não validada"
+            origin["platform_hint"] = "compatível com; confiança insuficiente sem amostra documentada"
+        origin["contrary"].append("assinaturas de plataforma ainda não validadas com amostras")
+        return origin
+
     def generate_report(self) -> str:
-        """
-        Gera relatório completo em formato texto
-        
-        Returns:
-            String com o relatório formatado
-        """
         lines = []
-        
-        # Cabeçalho
-        lines.append("═" * 80)
+        lines.append("=" * 80)
         lines.append("RELATÓRIO - ANÁLISE DE ARQUIVO OGG/OPUS")
-        lines.append("═" * 80)
-        lines.append("")
-        
-        # Informações do arquivo
-        lines.append("─" * 80)
-        lines.append("[1] INFORMAÇÕES BÁSICAS DO ARQUIVO")
-        lines.append("─" * 80)
-        lines.append(f"Nome do arquivo: {self.filename}")
-        lines.append(f"Tamanho: {self.filesize:,} bytes ({self.filesize / 1024:.2f} KB)")
-        lines.append(f"Total de páginas Ogg: {len(self.pages)}")
-        
-        if self.duration_seconds:
-            minutes = int(self.duration_seconds // 60)
-            seconds = self.duration_seconds % 60
-            lines.append(f"Duração calculada: {minutes}:{seconds:05.2f} ({self.duration_seconds:.2f}s)")
-        
-        lines.append("")
-        
-        # ID Header
-        lines.append("─" * 80)
-        lines.append("[2] ID HEADER (OpusHead) - PARÂMETROS TÉCNICOS")
-        lines.append("─" * 80)
-        
+        lines.append("=" * 80)
+        lines.append(f"Arquivo: {self.filename}")
+        lines.append(f"Tamanho: {self.filesize:,} bytes")
+        lines.append(f"Versão do parser: {self.parser_version}")
+        lines.append(f"Páginas Ogg: {len(self.pages)}")
+        if self.duration_seconds is not None:
+            lines.append(f"Duração: {self.duration_seconds:.2f} s")
+        cov = self.coverage or {}
+        lines.append(
+            f"Cobertura: examinados {cov.get('scanned_bytes', 0)} / {self.filesize} bytes; "
+            f"reconhecidos {cov.get('recognized_bytes', 0)}; "
+            f"não reconhecidos {cov.get('unrecognized_bytes', 0)}"
+        )
         if self.id_header:
-            lines.append(f"Versão: {self.id_header.version}")
-            lines.append(f"Canais: {self.id_header.channels} ({self.id_header.get_channel_description()})")
-            lines.append(f"Pre-skip: {self.id_header.pre_skip} samples")
-            lines.append(f"*** Input Sample Rate: {self.id_header.get_sample_rate_description()}")
-            lines.append(f"Output Gain: {self.id_header.get_output_gain_db():.2f} dB")
-            lines.append(f"Channel Mapping Family: {self.id_header.channel_mapping}")
-        else:
-            lines.append("⚠ ID Header não encontrado ou inválido")
-        
-        lines.append("")
-        
-        # Comment Header
-        lines.append("─" * 80)
-        lines.append("[3] COMMENT HEADER (OpusTags) - METADADOS")
-        lines.append("─" * 80)
-        
-        if self.comment_header:
-            lines.append(f"*** Vendor String: {self.comment_header.vendor}")
-            lines.append(f"Total de tags: {len(self.comment_header.comments)}")
-            
-            if self.comment_header.comments:
-                lines.append("\nTags encontradas:")
-                for tag, value in sorted(self.comment_header.comments.items()):
-                    lines.append(f"  {tag} = {value}")
-        else:
-            lines.append("⚠ Comment Header não encontrado ou inválido")
-        
-        lines.append("")
-        
-        # Identificação de origem
-        lines.append("─" * 80)
-        lines.append("[4] IDENTIFICAÇÃO DE ORIGEM/ENCODER")
-        lines.append("─" * 80)
-        
-        origin = self.identify_origin()
-        lines.append(f"Vendor: {origin['vendor']}")
-        lines.append(f"Tipo de encoder: {origin['encoder_type']}")
-        lines.append(f"Provável fonte: {origin['likely_source']}")
-        lines.append(f"Confiança da identificação: {origin['confidence']}")
-        
-        if origin.get('platform_hint'):
-            lines.append(f"Plataforma sugerida: {origin['platform_hint']}")
-        
-        lines.append("")
-        
-        # Análise de serial number (ASSINATURA CRÍTICA!)
-        serial_info = self.analyze_serial_number()
-        if serial_info:
-            lines.append("─" * 80)
-            lines.append("[5] ASSINATURA DE SERIAL NUMBER ")
-            lines.append("─" * 80)
-            lines.append(f"Serial Number: {serial_info['serial_hex']} (decimal: {serial_info['serial_number']})")
-            lines.append(f"*** Assinatura: {serial_info['platform_signature']}")
-            lines.append(f"*** Confiança: {serial_info['confidence']}")
-            if 'note' in serial_info:
-                lines.append(f"\nNota: {serial_info['note']}")
-            
-            # Se for assinatura WhatsApp, destacar
-            if serial_info['confidence'] == 'ALTA':
-                lines.append("")
-                lines.append(" ASSINATURA IDENTIFICADAA ")
-                lines.append(f"    O serial number {serial_info['serial_hex']} é uma")
-                lines.append(f"    assinatura de:")
-                lines.append(f"    >>> {serial_info['platform_signature']} <<<")
-                
-            
-            lines.append("")
-        
-        # Análise de TOC bytes (bitstream)
-        if self.toc_analysis:
-            lines.append("─" * 80)
-            lines.append("[6] ANÁLISE DE BITSTREAM (TOC Bytes)")
-            lines.append("─" * 80)
-            
-            # Usar primeiro TOC como referência
-            if self.toc_analysis:
-                first_toc = self.toc_analysis[0]
-                lines.append(f"TOC byte típico: 0x{first_toc.toc_value:02X}")
-                lines.append(f"  Modo: {first_toc.get_mode()}")
-                lines.append(f"  Bandwidth: {first_toc.get_bandwidth()}")
-                lines.append(f"  Stereo: {'Sim' if first_toc.stereo else 'Não'}")
-                lines.append(f"  Frames: {first_toc.get_frame_count()}")
-                
-                # Estatística de TOC bytes
-                toc_values = [toc.toc_value for toc in self.toc_analysis]
-                unique_tocs = set(toc_values)
-                
-                if len(unique_tocs) == 1:
-                    lines.append(f"\n✓ TOC consistente em todos os {len(toc_values)} pacotes")
-                else:
-                    lines.append(f"\n⚠ Encontrados {len(unique_tocs)} TOC bytes diferentes:")
-                    from collections import Counter
-                    toc_counts = Counter(toc_values)
-                    for toc_val, count in toc_counts.most_common(5):
-                        pct = (count / len(toc_values)) * 100
-                        lines.append(f"    0x{toc_val:02X}: {count} vezes ({pct:.1f}%)")
-            
-            lines.append("")
-        
-        # Estrutura das páginas
-        lines.append("─" * 80)
-        lines.append("[7] ESTRUTURA DAS PÁGINAS OGG")
-        lines.append("─" * 80)
-        lines.append(f"{'Pág':<4} {'Offset':<10} {'Seq':<5} {'Granule':<15} {'Flags':<10} {'Size':>8}")
-        lines.append("─" * 80)
-        
-        for i, page in enumerate(self.pages[:20]):  # Mostrar primeiras 20
-            flags = []
-            if page.is_bos:
-                flags.append("BOS")
-            if page.is_eos:
-                flags.append("EOS")
-            if page.is_continued:
-                flags.append("CONT")
-            
-            flag_str = ",".join(flags) if flags else "-"
-            
             lines.append(
-                f"{i:<4} {page.offset:<10} {page.page_sequence:<5} "
-                f"{page.granule_position:<15} {flag_str:<10} {page.total_size:>8}"
+                f"OpusHead: {self.id_header.channels} canal(is), pre-skip {self.id_header.pre_skip}, "
+                f"{self.id_header.get_sample_rate_description()}"
             )
-        
-        if len(self.pages) > 20:
-            lines.append(f"... (mais {len(self.pages) - 20} páginas)")
-        
+        if self.comment_header:
+            lines.append(f"Vendor: {self.comment_header.vendor}")
+            for item in self.comment_header.comments_ordered:
+                lines.append(f"  {item['tag']} = {item['value']}")
+        origin = self.identify_origin()
+        lines.append(f"Origem: {origin['confidence']} — {origin.get('platform_hint') or origin['likely_source']}")
+        if self.toc_analysis:
+            first = self.toc_analysis[0]
+            lines.append(
+                f"TOC inicial: 0x{first.toc_value:02X} {first.get_mode()} {first.get_bandwidth()}"
+            )
+            lines.append(f"Pacotes de áudio: {len(self.toc_analysis)}")
+        for finding in self.findings_v2:
+            lines.append(f"[{finding['severity']}] {finding['code']}: {finding['message']}")
         lines.append("")
-        
-        # Avisos e erros
-        if self.warnings:
-            lines.append("─" * 80)
-            lines.append("[8] AVISOS ⚠")
-            lines.append("─" * 80)
-            for warning in self.warnings:
-                lines.append(f"⚠ {warning}")
-            lines.append("")
-        
-        if self.errors:
-            lines.append("─" * 80)
-            lines.append("[9] ERROS/INCONSISTÊNCIAS 🚨")
-            lines.append("─" * 80)
-            for error in self.errors:
-                lines.append(f"🚨 {error}")
-            lines.append("")
-        
-        # Conclusão
-        lines.append("═" * 80)
         lines.append("[CONCLUSÃO]")
-        lines.append("═" * 80)
-        
-        scanned = 0
-        if self.pages:
-            last = self.pages[-1]
-            scanned = last.offset + last.total_size
-        complete = scanned == self.filesize and bool(self.pages)
-        if not complete:
-            pct = (100.0 * scanned / self.filesize) if self.filesize else 0.0
+        if not cov.get("complete"):
+            pct = (100.0 * cov.get("scanned_bytes", 0) / self.filesize) if self.filesize else 0.0
             lines.append(
                 f"Análise parcial: {pct:.1f}% do arquivo examinado. Não é possível concluir sobre o restante."
             )
-        elif self.errors:
-            lines.append("O arquivo apresenta fatos estruturais que exigem revisão.")
-            lines.append("Possíveis causas legítimas ou não: corrupção, edição, concatenação, encoder atípico.")
-        elif self.warnings:
-            lines.append("Há avisos estruturais. Isso não conclui edição prévia.")
+        elif any(f["severity"] == "high" for f in self.findings_v2):
+            lines.append("Há fatos estruturais de severidade alta. Isso não conclui fraude por si.")
         else:
             lines.append(
                 "Todos os bytes foram examinados. Nenhuma das verificações listadas encontrou inconsistência. "
                 "Isso não exclui edição prévia."
             )
-            lines.append("CRC das páginas ainda não conferido nesta versão emergencial.")
-        
-        lines.append("")
-        lines.append("═" * 80)
-        lines.append("Fim do relatório")
-        lines.append("═" * 80)
-        
         return "\n".join(lines)
 
     def analyze(self) -> str:
-        """
-        Realiza análise completa do arquivo Ogg/Opus
-        
-        Returns:
-            String com o relatório completo
-        """
-        try:
-            with open(self.filepath, 'rb') as f:
-                # 1. Ler todas as páginas Ogg
-                self.parse_all_pages(f)
-                
-                # 2. Processar ID Header (página 1)
-                self.parse_id_header()
-                
-                # 3. Processar Comment Header (página 2)
-                self.parse_comment_header()
-                
-                # 4. Validar estrutura
-                self.validate_structure()
-                
-                # 5. Analisar pacotes de áudio (TOC bytes)
-                self.analyze_audio_packets()
-                
-                # 6. Calcular duração
-                self.calculate_duration()
-            
-            # 6. Gerar relatório
-            return self.generate_report()
-        
-        except Exception as e:
-            return f"ERRO ao analisar arquivo: {str(e)}"
-
-if __name__ == "__main__":
-    # Exemplo de uso local; substitua pelo caminho do arquivo de interesse.
-    NOME_DO_ARQUIVO = "exemplo.ogg"
-    try:
-        analyzer = OggOpusAnalyzer(NOME_DO_ARQUIVO)
-        report = analyzer.analyze()
-        print(report)
-    except FileNotFoundError:
-        print(f'\n[ERRO] Arquivo não encontrado: "{NOME_DO_ARQUIVO}"')
-        print("Verifique o nome do arquivo e o caminho informado.")
-    except Exception as e:
-        print(f'\n[ERRO INESPERADO] Ocorreu um problema durante a análise: {e}')
+        self.warnings = []
+        self.errors = []
+        self.findings_v2 = []
+        self.parse_all_pages()
+        self._reassemble_packets()
+        self.parse_id_header()
+        self.parse_comment_header()
+        self.validate_structure()
+        self.analyze_audio_packets()
+        self.calculate_duration()
+        if self.progress_cb:
+            self.progress_cb(100, "Parser Opus concluído")
+        return self.generate_report()

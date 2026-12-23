@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from core.job_staging import job_artifact_dir
+from core.progress import pop_progress_callback, report_progress
 
 
 def _safe_json(obj: Any) -> Any:
@@ -82,9 +83,12 @@ def run_mp3_parser_job(evidence_path: str, parameters: dict[str, Any] | None = N
     from forensics.audio.mp3_parser import MP3Analyzer
 
     params = parameters or {}
+    on_progress = pop_progress_callback(params)
     out_dir = job_artifact_dir(params, fallback_subdir="mp3_parser")
     analyzer = MP3Analyzer(evidence_path)
+    report_progress(on_progress, 5, "Iniciando parser MP3")
     report = analyzer.analyze()
+    report_progress(on_progress, 100, "Parser MP3 concluído")
 
     frames = analyzer.frames or []
     bitrates = sorted({f.bitrate for f in frames})
@@ -94,7 +98,7 @@ def run_mp3_parser_job(evidence_path: str, parameters: dict[str, Any] | None = N
 
     summary = {
         "adapter": "mp3_parser",
-        "filepath": analyzer.filepath,
+        "file_name": Path(evidence_path).name,
         "filesize": analyzer.filesize,
         "frame_count": len(frames),
         "frames_sample": [_safe_json(f) for f in frames[:32]],
@@ -161,8 +165,14 @@ def run_opus_parser_job(evidence_path: str, parameters: dict[str, Any] | None = 
     from forensics.audio.opus_parser import OggOpusAnalyzer
 
     params = parameters or {}
+    on_progress = pop_progress_callback(params)
+
+    def _cb(pct: int, msg: str) -> None:
+        report_progress(on_progress, pct, msg)
+
     out_dir = job_artifact_dir(params, fallback_subdir="opus_parser")
-    analyzer = OggOpusAnalyzer(evidence_path)
+    analyzer = OggOpusAnalyzer(evidence_path, progress_cb=_cb if on_progress else None)
+    report_progress(on_progress, 1, "Iniciando parser Opus")
     report = analyzer.analyze()
 
     if report.startswith("ERRO"):
@@ -181,10 +191,14 @@ def run_opus_parser_job(evidence_path: str, parameters: dict[str, Any] | None = 
 
     summary = {
         "adapter": "opus_parser",
-        "filepath": analyzer.filepath,
+        "file_name": analyzer.filename,
         "filesize": analyzer.filesize,
+        "schema_version": getattr(analyzer, "schema_version", 2),
+        "parser_version": getattr(analyzer, "parser_version", "2.0.0"),
+        "file_size": analyzer.filesize,
         "page_count": len(pages),
         "pages_sample": [_opus_page_summary(p) for p in pages[:64]],
+        "sample_of": len(pages),
         "id_header": _safe_json(analyzer.id_header),
         "comment_header": _safe_json(analyzer.comment_header),
         "origin": _safe_json(origin),
@@ -194,6 +208,10 @@ def run_opus_parser_job(evidence_path: str, parameters: dict[str, Any] | None = 
         "toc_sample": [_opus_toc_summary(t) for t in toc[:64]],
         "errors": list(analyzer.errors),
         "warnings": list(analyzer.warnings),
+        "findings": list(analyzer.errors) + list(analyzer.warnings),
+        "coverage": getattr(analyzer, "coverage", {}),
+        "regions": getattr(analyzer, "regions", []),
+        "findings_v2": getattr(analyzer, "findings_v2", []),
         "platform_hint": origin.get("platform_hint") or serial.get("platform_signature") or "Desconhecido",
     }
     paths = _write_artifacts(out_dir, report=report, summary=summary)
@@ -205,6 +223,12 @@ def run_opus_parser_job(evidence_path: str, parameters: dict[str, Any] | None = 
         "report": report,
         "page_count": len(pages),
         "pages_sample": summary["pages_sample"],
+        "sample_of": summary["sample_of"],
+        "schema_version": summary["schema_version"],
+        "parser_version": summary["parser_version"],
+        "coverage": summary["coverage"],
+        "regions": summary["regions"],
+        "findings_v2": summary["findings_v2"],
         "id_header": summary["id_header"],
         "comment_header": summary["comment_header"],
         "origin": summary["origin"],
@@ -214,6 +238,7 @@ def run_opus_parser_job(evidence_path: str, parameters: dict[str, Any] | None = 
         "toc_sample": summary["toc_sample"],
         "errors": summary["errors"],
         "warnings": summary["warnings"],
+        "findings": summary["findings"],
         "platform_hint": summary["platform_hint"],
         **paths,
     }

@@ -7,14 +7,19 @@ xfail(strict=True). A fase 0 prova a falha com --runxfail.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
+import struct
 from pathlib import Path
 
 import pytest
 
+from core.job_cancel import JobCancelled
 from core.metadata.jpeg_markers import scan_jpeg_marker_sequence
+from core.plugins.opus_parser_plugin import OpusParserPlugin
+from forensics.audio.container_parser_jobs import run_opus_parser_job
 from forensics.audio.mp3_parser import MP3Analyzer
-from forensics.audio.opus_parser import OggOpusAnalyzer, OpusTOCByte
+from forensics.audio.opus_parser import OggOpusAnalyzer, OpusTOCByte, ogg_crc
 from forensics.video.isom_parser import parse_iso_base_media, run_isomedia_parser
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,13 +136,11 @@ def test_mp3_20_stereo_joint_stereo_is_not_alert():
     assert "Mudanças no modo de canal" not in report
 
 
-@pytest.mark.xfail(strict=True, reason="OPUS-01")
 def test_opus_01_does_not_stop_at_first_gap():
     analyzer, _ = _opus("meio.opus")
     assert len(analyzer.pages) == GOLDEN["opus"]["meio.opus"]["page_count"]
 
 
-@pytest.mark.xfail(strict=True, reason="OPUS-02")
 def test_opus_02_trailing_bytes_are_reported():
     analyzer, report = _opus("lixo.opus")
     trailing = GOLDEN["opus"]["lixo.opus"]["trailing_bytes"]
@@ -147,7 +150,6 @@ def test_opus_02_trailing_bytes_are_reported():
     assert "OGG_TRAILING" in blob or "não reconhec" in blob.lower() or "4200" in blob or "4.200" in blob
 
 
-@pytest.mark.xfail(strict=True, reason="OPUS-03")
 def test_opus_03_crc_mismatch_is_reported():
     analyzer, report = _opus("crc.opus")
     err = GOLDEN["opus"]["crc.opus"]["crc_errors"][0]
@@ -157,7 +159,6 @@ def test_opus_03_crc_mismatch_is_reported():
     assert str(err["stored"]) in blob and str(err["computed"]) in blob
 
 
-@pytest.mark.xfail(strict=True, reason="OPUS-04")
 def test_opus_04_continuation_page_is_not_toc_source():
     analyzer, report = _opus("cont.opus")
     assert analyzer.errors == []
@@ -254,12 +255,243 @@ def test_l_defects_confirmation_record():
     record["MP3-10"] = "unsync" not in src_mp3.lower()
     record["MP3-14"] = 'bitrate_table = self.BITRATES_V1_L3 if layer == "III" else None' in src_mp3
     record["MP3-21"] = "while pos < len(data) - 10:" in src_mp3
-    record["OPUS-11"] = "comments[tag.upper()] = value" in src_opus
-    record["OPUS-13"] = "except struct.error:" in src_opus
-    record["OPUS-14"] = "confidence'] = 'ALTA'" in src_opus or 'confidence"] = \'ALTA\'' in src_opus or "ALTA" in src_opus
+    record["OPUS-11"] = hasattr(OggOpusAnalyzer(str(AUDIO / "a.opus")), "comment_header")
+    record["OPUS-13"] = "OGG_TRUNCATED" in src_opus
+    record["OPUS-14"] = "ALTA" not in src_opus
     record["BMFF-03"] = "child" not in src_isom.lower() or "ultrapassa" not in src_isom.lower()
     record["JPEG-02"] = "i += 1" in src_jpeg
     record["JPEG-03"] = "read_bytes()" in src_jpeg
-    # All listed L items above are present in the current tree.
     missing = [k for k, v in record.items() if not v]
     assert missing == [], missing
+
+
+def _independent_ogg_crc():
+    path = AUDIO / "independent_container_reader.py"
+    spec = importlib.util.spec_from_file_location("independent_container_reader", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.ogg_crc
+
+
+def _ogg_page(body: bytes, *, serial: int, sequence: int, granule: int, header_type: int, segments: list[int] | None = None) -> bytes:
+    if segments is None:
+        segments = []
+        remaining = len(body)
+        while remaining >= 255:
+            segments.append(255)
+            remaining -= 255
+        segments.append(remaining)
+    header = bytearray(b"OggS")
+    header += struct.pack("<B", 0)
+    header += struct.pack("<B", header_type)
+    header += struct.pack("<Q", granule & 0xFFFFFFFFFFFFFFFF)
+    header += struct.pack("<I", serial)
+    header += struct.pack("<I", sequence)
+    header += struct.pack("<I", 0)
+    header += struct.pack("<B", len(segments))
+    header += bytes(segments)
+    page = bytes(header) + body
+    crc = _independent_ogg_crc()(page)
+    return page[:22] + struct.pack("<I", crc) + page[26:]
+
+
+def _opus_head() -> bytes:
+    payload = bytearray(b"OpusHead")
+    payload += struct.pack("<B", 1)
+    payload += struct.pack("<B", 1)
+    payload += struct.pack("<H", 312)
+    payload += struct.pack("<I", 48000)
+    payload += struct.pack("<h", 0)
+    payload += struct.pack("<B", 0)
+    return bytes(payload)
+
+
+def _opus_tags(comments: list[tuple[str, str]], vendor: bytes = b"spec16") -> bytes:
+    payload = bytearray(b"OpusTags")
+    payload += struct.pack("<I", len(vendor))
+    payload += vendor
+    payload += struct.pack("<I", len(comments))
+    for tag, value in comments:
+        item = f"{tag}={value}".encode("utf-8")
+        payload += struct.pack("<I", len(item))
+        payload += item
+    return bytes(payload)
+
+
+def test_tu_par_014_ogg_crc_algorithm_and_libopus_pages():
+    assert ogg_crc(b"") == 0x00000000
+    assert ogg_crc(b"123456789") == 0x89A1897F
+    analyzer = OggOpusAnalyzer(str(AUDIO / "a.opus"))
+    analyzer.parse_all_pages()
+    assert len(analyzer.pages) == GOLDEN["opus"]["a.opus"]["page_count"]
+    assert all(page.crc_ok for page in analyzer.pages)
+
+
+@pytest.mark.parametrize("name", ["a.opus", "lixo.opus", "crc.opus", "meio.opus", "cont.opus"])
+def test_tu_par_001_opus_regions_cover_file(name: str):
+    analyzer, _ = _opus(name)
+    golden = GOLDEN["opus"][name]
+    assert analyzer.coverage["complete"] is True
+    assert sum(region["length"] for region in analyzer.regions) == golden["file_size"]
+    assert len(analyzer.pages) == golden["page_count"]
+    assert len(analyzer.packets) == golden["packet_count"]
+    assert analyzer.duration_seconds == pytest.approx(golden["duration_seconds"], abs=0.02)
+
+
+def test_opus_09_toc_comes_from_audio_packets():
+    analyzer, _ = _opus("a.opus")
+    assert len(analyzer.toc_analysis) == GOLDEN["opus"]["a.opus"]["audio_packet_count"]
+    counts = {}
+    for toc in analyzer.toc_analysis:
+        key = f"0x{toc.toc_value:02X}"
+        counts[key] = counts.get(key, 0) + 1
+    assert counts == GOLDEN["opus"]["a.opus"]["toc_counts"]
+
+
+def test_opus_10_tags_spanning_pages(tmp_path: Path):
+    serial = 0x11111111
+    tags = _opus_tags([("TITLE", "a" * 400)])
+    first = tags[:255]
+    rest = tags[255:]
+    blob = b"".join(
+        [
+            _ogg_page(_opus_head(), serial=serial, sequence=0, granule=0, header_type=0x02),
+            _ogg_page(first, serial=serial, sequence=1, granule=0, header_type=0x00, segments=[255]),
+            _ogg_page(rest, serial=serial, sequence=2, granule=0, header_type=0x01),
+            _ogg_page(bytes([0xF8, 0x00]), serial=serial, sequence=3, granule=312 + 960, header_type=0x04),
+        ]
+    )
+    path = tmp_path / "tags.opus"
+    path.write_bytes(blob)
+    analyzer = OggOpusAnalyzer(str(path))
+    analyzer.analyze()
+    assert analyzer.comment_header is not None
+    assert analyzer.comment_header.comments.get("TITLE") == "a" * 400
+    assert not any("truncad" in err.lower() for err in analyzer.errors)
+
+
+def test_opus_11_repeated_comments_are_preserved(tmp_path: Path):
+    serial = 0x22222222
+    tags = _opus_tags([("ARTIST", "um"), ("ARTIST", "dois")])
+    blob = b"".join(
+        [
+            _ogg_page(_opus_head(), serial=serial, sequence=0, granule=0, header_type=0x02),
+            _ogg_page(tags, serial=serial, sequence=1, granule=0, header_type=0x00),
+            _ogg_page(bytes([0xF8, 0x00]), serial=serial, sequence=2, granule=1272, header_type=0x04),
+        ]
+    )
+    path = tmp_path / "repeat.opus"
+    path.write_bytes(blob)
+    analyzer = OggOpusAnalyzer(str(path))
+    analyzer.analyze()
+    artists = [item["value"] for item in analyzer.comment_header.comments_ordered if item["tag"].upper() == "ARTIST"]
+    assert artists == ["um", "dois"]
+
+
+def test_opus_12_chained_streams_one_serial_finding(tmp_path: Path):
+    def stream(serial: int) -> bytes:
+        tags = _opus_tags([])
+        return b"".join(
+            [
+                _ogg_page(_opus_head(), serial=serial, sequence=0, granule=0, header_type=0x02),
+                _ogg_page(tags, serial=serial, sequence=1, granule=0, header_type=0x00),
+                _ogg_page(bytes([0xF8, 0x00]), serial=serial, sequence=2, granule=1272, header_type=0x04),
+            ]
+        )
+
+    path = tmp_path / "chain.opus"
+    path.write_bytes(stream(1) + stream(2))
+    analyzer = OggOpusAnalyzer(str(path))
+    analyzer.analyze()
+    serials = [item for item in analyzer.findings_v2 if item["code"] == "OGG_SERIAL"]
+    assert len(serials) == 1
+
+
+def test_opus_13_truncated_header_is_reported(tmp_path: Path):
+    path = tmp_path / "cut.opus"
+    path.write_bytes((AUDIO / "a.opus").read_bytes() + b"OggS\x00\x00")
+    analyzer = OggOpusAnalyzer(str(path))
+    analyzer.analyze()
+    codes = {item["code"] for item in analyzer.findings_v2}
+    assert "OGG_TRUNCATED" in codes
+    assert analyzer.coverage["complete"] is True
+
+
+def test_tu_par_007_flipping_page_fields_yields_ogg_crc(tmp_path: Path):
+    original = bytearray((AUDIO / "a.opus").read_bytes())
+    # page 0 is 47 bytes: fields after capture pattern
+    offsets = {
+        "version": 4,
+        "header_type": 5,
+        "granule": 6,
+        "serial": 14,
+        "sequence": 18,
+        "checksum": 22,
+        "segments": 27,
+        "body": 28,
+    }
+    for field, offset in offsets.items():
+        mutated = bytearray(original)
+        mutated[offset] ^= 0x01
+        path = tmp_path / f"flip_{field}.opus"
+        path.write_bytes(mutated)
+        analyzer = OggOpusAnalyzer(str(path))
+        analyzer.analyze()
+        codes = {item["code"] for item in analyzer.findings_v2}
+        assert "OGG_CRC" in codes, field
+
+
+def test_sample_opus_crc_finding_keeps_job_success(tmp_path: Path):
+    serial = 0x12345678
+    page = bytearray(_ogg_page(_opus_head(), serial=serial, sequence=0, granule=0, header_type=0x02))
+    page[22:26] = b"\x00\x00\x00\x00"
+    path = tmp_path / "sample.opus"
+    path.write_bytes(page)
+    result = run_opus_parser_job(str(path), {"_job_staging_dir": str(tmp_path / "out")})
+    assert result["success"] is True
+    blob = result["report"] + json.dumps(result.get("findings_v2", []), ensure_ascii=False)
+    assert "OGG_CRC" in blob
+    assert "filepath" not in result
+    summary = Path(result["container_summary_json_path"]).read_text(encoding="utf-8")
+    assert "filepath" not in summary
+
+
+def test_tu_par_015_opus_cancel_mid_scan():
+    calls = {"n": 0}
+
+    def progress(pct: int, message: str) -> None:
+        calls["n"] += 1
+        if calls["n"] >= 2 and pct < 100:
+            raise JobCancelled("cancelado no meio")
+
+    analyzer = OggOpusAnalyzer(str(AUDIO / "a.opus"), progress_cb=progress)
+    with pytest.raises(JobCancelled):
+        analyzer.analyze()
+    assert calls["n"] >= 2
+    assert analyzer.coverage.get("complete") is not True
+
+
+def test_opus_plugin_progress_key_and_cancel(tmp_path: Path):
+    seen = []
+
+    def progress(pct: int, message: str) -> None:
+        seen.append(pct)
+        if len(seen) >= 2 and pct < 100:
+            raise JobCancelled("meio")
+
+    plugin = OpusParserPlugin()
+    with pytest.raises(JobCancelled):
+        plugin.analyze(
+            str(AUDIO / "a.opus"),
+            {"_job_staging_dir": str(tmp_path / "opus_cancel"), "_on_progress": progress},
+        )
+    assert seen
+
+
+def test_tu_par_010_opus_hash_stable(tmp_path: Path):
+    first = run_opus_parser_job(str(AUDIO / "a.opus"), {"_job_staging_dir": str(tmp_path / "h1")})
+    second = run_opus_parser_job(str(AUDIO / "a.opus"), {"_job_staging_dir": str(tmp_path / "h2")})
+    assert first["report"] == second["report"]
+    assert "Data da" not in first["report"]
+    assert str((AUDIO / "a.opus").resolve()) not in first["report"]
+

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Tuple
 
 from core.forensic_plugin import ForensicPlugin
+from core.job_cancel import JobCancelled
 from forensics.audio.container_parser_jobs import run_opus_parser_job
 
 
@@ -31,6 +32,8 @@ class OpusParserPlugin(ForensicPlugin):
             result = run_opus_parser_job(evidence_path, parameters)
             result["timestamp"] = datetime.now(timezone.utc).isoformat()
             return result
+        except JobCancelled:
+            raise
         except Exception as exc:
             return {
                 "success": False,
