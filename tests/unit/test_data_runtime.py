@@ -39,9 +39,12 @@ def test_settings_resolve_storage_against_repo_root(monkeypatch):
     from app.config import get_settings
 
     get_settings.cache_clear()
-    settings = get_settings()
-    assert Path(settings.UPLOAD_DIR) == (REPO / "data" / "uploads").resolve()
-    assert Path(settings.RESULTS_DIR) == (REPO / "data" / "results").resolve()
-    assert "data/db/vasuite_dev.db" in settings.DATABASE_URL.replace("\\", "/")
-    assert Path(settings.DATABASE_URL.replace("sqlite:///", "")).is_file()
-    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        assert Path(settings.UPLOAD_DIR) == (REPO / "data" / "uploads").resolve()
+        assert Path(settings.RESULTS_DIR) == (REPO / "data" / "results").resolve()
+        assert "data/db/vasuite_dev.db" in settings.DATABASE_URL.replace("\\", "/")
+        assert Path(settings.DATABASE_URL.replace("sqlite:///", "")).is_file()
+    finally:
+        # Sem isto, uma falha acima deixa os testes seguintes gravando em data/.
+        get_settings.cache_clear()

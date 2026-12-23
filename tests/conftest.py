@@ -2,10 +2,20 @@
 
 import os
 import sys
+import tempfile
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 import pytest
+
+# Antes de importar o app: resultados, uploads e derivados dos testes vão para uma pasta
+# temporária, nunca para data/ do repositório (índices de teste já se acumularam lá).
+_TEST_STORAGE = Path(tempfile.mkdtemp(prefix="forensicauth-tests-"))
+for _key in ("UPLOAD_DIR", "RESULTS_DIR", "DERIVATIVES_DIR", "PERITUS_CASES_DIR"):
+    os.environ[_key] = str(_TEST_STORAGE / _key.lower())
+_REPO_DATA = Path(__file__).resolve().parents[1] / "data"
+_GUARDED = ("results", "uploads", "derivatives", "peritus_cases", ".data")
 
 pytestmark = []  # noqa: F401 — pacote de testes
 
@@ -277,3 +287,28 @@ def sample_evidence(db_session, sample_case, test_user):
     db_session.commit()
     db_session.refresh(evidence)
     return evidence
+
+
+def _repo_data_files() -> dict[str, tuple[int, int]]:
+    out: dict[str, tuple[int, int]] = {}
+    for name in _GUARDED:
+        root = _REPO_DATA / name
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if path.is_file():
+                st = path.stat()
+                out[str(path.relative_to(_REPO_DATA))] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _repo_data_untouched():
+    """Falha a sessão se algum teste gravar ou alterar arquivo em data/ do repositório."""
+    settings = get_settings()
+    assert Path(settings.RESULTS_DIR).is_relative_to(_TEST_STORAGE), settings.RESULTS_DIR
+    before = _repo_data_files()
+    yield
+    after = _repo_data_files()
+    changed = sorted(k for k in after if before.get(k) != after[k])
+    assert not changed, f"testes gravaram em data/: {changed[:10]}"
