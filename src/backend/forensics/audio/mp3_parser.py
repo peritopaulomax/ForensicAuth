@@ -675,94 +675,129 @@ class MP3Analyzer:
             size_bytes[3]
         )
         
-        # Ler dados da tag
+        footer = 10 if (flags & 0x10) else 0
         id3_data = f.read(size)
-        
-        # Parsear frames
-        frames = self.parse_id3v2_frames(id3_data, f"{version_major}.{version_minor}")
-        
+        if flags & 0x80:
+            id3_data = self._deunsync(id3_data)
+        body = id3_data
+        if flags & 0x40 and len(body) >= 4:
+            if version_major >= 4:
+                ext = ((body[0] & 0x7F) << 21) | ((body[1] & 0x7F) << 14) | ((body[2] & 0x7F) << 7) | (body[3] & 0x7F)
+                body = body[ext:]
+            else:
+                ext = struct.unpack(">I", body[:4])[0]
+                body = body[4 + ext :]
+        ordered = self.parse_id3v2_frames(body, f"{version_major}.{version_minor}")
+        frames = {}
+        for item in ordered:
+            frames[item["id"]] = item
         self.id3v2 = {
             'version': f"{version_major}.{version_minor}",
             'flags': flags,
-            'size': size + 10,  # Incluir header
-            'frames': frames
+            'size': size + 10 + footer,
+            'frames': frames,
+            'frames_ordered': ordered,
+            'unsync': bool(flags & 0x80),
+            'extended_header': bool(flags & 0x40),
+            'footer': bool(footer),
         }
+
+    def _deunsync(self, data: bytes) -> bytes:
+        out = bytearray()
+        i = 0
+        while i < len(data):
+            out.append(data[i])
+            if data[i] == 0xFF and i + 1 < len(data) and data[i + 1] == 0x00:
+                i += 2
+                continue
+            i += 1
+        return bytes(out)
     
-    def parse_id3v2_frames(self, data: bytes, version: str) -> Dict:
-        """
-        Extrai frames individuais da tag ID3v2
-        
-        Args:
-            data: Dados da tag ID3v2
-            version: Versão da tag (ex: "2.3")
-            
-        Returns:
-            Dicionário de frames
-        """
-        frames = {}
+    def parse_id3v2_frames(self, data: bytes, version: str) -> List[Dict[str, Any]]:
+        """Extrai frames ID3 em lista ordenada, preservando repeticoes."""
+        ordered: List[Dict[str, Any]] = []
         pos = 0
-        
+        major = version.split(".")[0]
         frame_id_size = 4 if version >= "2.3" else 3
         frame_size_bytes = 4 if version >= "2.3" else 3
         frame_flags_size = 2 if version >= "2.3" else 0
-        
-        while pos < len(data) - 10:
-            # Frame ID
-            frame_id_bytes = data[pos:pos+frame_id_size]
-            
-            # Verificar padding (bytes nulos)
-            if frame_id_bytes[0] == 0:
+        header_len = frame_id_size + frame_size_bytes + frame_flags_size
+
+        while pos + header_len <= len(data):
+            frame_id_bytes = data[pos:pos + frame_id_size]
+            if not frame_id_bytes or frame_id_bytes[0] == 0:
                 break
-            
             try:
-                frame_id = frame_id_bytes.decode('ascii')
+                frame_id = frame_id_bytes.decode("ascii")
             except UnicodeDecodeError:
-                pos += 1
-                continue
-            
-            pos += frame_id_size
-            
-            # Frame size
+                break
+            if not frame_id.isalnum():
+                break
+            cursor = pos + frame_id_size
+            size_bytes = data[cursor:cursor + frame_size_bytes]
             if version >= "2.4":
-                # Synchsafe integer
-                size_bytes = data[pos:pos+4]
                 frame_size = (
                     (size_bytes[0] << 21) |
                     (size_bytes[1] << 14) |
                     (size_bytes[2] << 7) |
                     size_bytes[3]
                 )
+            elif frame_size_bytes == 4:
+                frame_size = struct.unpack(">I", size_bytes)[0]
             else:
-                if frame_size_bytes == 4:
-                    frame_size = struct.unpack('>I', data[pos:pos+4])[0]
-                else:
-                    frame_size = struct.unpack('>I', b'\x00' + data[pos:pos+3])[0]
-            
-            pos += frame_size_bytes
-            
-            # Flags
-            if frame_flags_size > 0:
-                frame_flags = data[pos:pos+frame_flags_size]
-                pos += frame_flags_size
-            
-            # Frame data
-            frame_data = data[pos:pos+frame_size]
-            pos += frame_size
-            
-            # Decodificar texto se for frame de texto
-            if frame_id.startswith('T'):
-                text = self.decode_text_frame(frame_data)
-                frames[frame_id] = {'size': frame_size, 'text': text}
-            elif frame_id == 'COMM':
-                text = self.decode_comm_frame(frame_data)
-                frames[frame_id] = {'size': frame_size, 'text': text}
-            elif frame_id == 'PRIV':
+                frame_size = struct.unpack(">I", b"\x00" + size_bytes)[0]
+            cursor += frame_size_bytes
+            frame_flags = data[cursor:cursor + frame_flags_size] if frame_flags_size else b""
+            cursor += frame_flags_size
+            if frame_size < 0 or cursor + frame_size > len(data):
+                ordered.append(
+                    {
+                        "id": frame_id,
+                        "size": frame_size,
+                        "offset": pos,
+                        "flags": frame_flags.hex(),
+                        "text": None,
+                        "reason": "frame truncado",
+                        "data": data[cursor:],
+                    }
+                )
+                break
+            frame_data = data[cursor:cursor + frame_size]
+            pos = cursor + frame_size
+            compressed = encrypted = False
+            if version >= "2.4" and len(frame_flags) == 2:
+                compressed = bool(frame_flags[1] & 0x08)
+                encrypted = bool(frame_flags[1] & 0x04)
+                if frame_flags[1] & 0x02:
+                    frame_data = self._deunsync(frame_data)
+                if frame_flags[1] & 0x01 and len(frame_data) >= 4:
+                    frame_data = frame_data[4:]
+            elif version >= "2.3" and len(frame_flags) == 2:
+                compressed = bool(frame_flags[1] & 0x80)
+                encrypted = bool(frame_flags[1] & 0x40)
+            item: Dict[str, Any] = {
+                "id": frame_id,
+                "size": frame_size,
+                "offset": pos - frame_size - header_len,
+                "flags": frame_flags.hex(),
+                "repeat": sum(1 for prev in ordered if prev["id"] == frame_id),
+            }
+            if compressed or encrypted:
+                item["data"] = frame_data
+                item["reason"] = "compressao" if compressed else "criptografia"
+                item["text"] = None
+            elif frame_id.startswith("T"):
+                item["text"] = self.decode_text_frame(frame_data)
+            elif frame_id in {"COMM", "COM"}:
+                item["text"] = self.decode_comm_frame(frame_data)
+            elif frame_id in {"PRIV", "PRI"}:
                 owner, priv_data = self.decode_priv_frame(frame_data)
-                frames[frame_id] = {'size': frame_size, 'owner': owner, 'data': priv_data}
+                item["owner"] = owner
+                item["data"] = priv_data
             else:
-                frames[frame_id] = {'size': frame_size, 'data': frame_data}
-        
-        return frames
+                item["data"] = frame_data
+            ordered.append(item)
+        return ordered
     
     def decode_text_frame(self, data: bytes) -> str:
         """
@@ -809,24 +844,35 @@ class MP3Analyzer:
         
         encoding = data[0]
         language = data[1:4].decode('ascii', errors='ignore')
-        
-        # Pular short description (null-terminated)
-        desc_end = data.find(b'\x00', 4)
-        if desc_end == -1:
-            return ""
-        
-        comment_data = data[desc_end+1:]
-        
+        rest = data[4:]
+        if encoding in (1, 2):
+            desc_end = None
+            start = 0
+            if encoding == 1 and rest.startswith((b"\xff\xfe", b"\xfe\xff")):
+                start = 2
+            for idx in range(start, len(rest) - 1, 2):
+                if rest[idx:idx + 2] == b"\x00\x00":
+                    desc_end = idx
+                    break
+            if desc_end is None:
+                return ""
+            comment_data = rest[desc_end + 2 :]
+        else:
+            desc_end = rest.find(b"\x00")
+            if desc_end == -1:
+                return ""
+            comment_data = rest[desc_end + 1 :]
         try:
             if encoding == 0:
-                return comment_data.decode('iso-8859-1')
-            elif encoding == 1:
-                return comment_data.decode('utf-16')
-            elif encoding == 3:
-                return comment_data.decode('utf-8')
+                return comment_data.decode('iso-8859-1').rstrip("\x00")
+            if encoding == 1:
+                return comment_data.decode('utf-16').rstrip("\x00")
+            if encoding == 2:
+                return comment_data.decode('utf-16-be').rstrip("\x00")
+            if encoding == 3:
+                return comment_data.decode('utf-8').rstrip("\x00")
         except (UnicodeDecodeError, ValueError):
             return f"<binary: {len(comment_data)} bytes>"
-        
         return ""
     
     def decode_priv_frame(self, data: bytes) -> Tuple[str, bytes]:
@@ -915,6 +961,7 @@ class MP3Analyzer:
             lines.append("-" * 80)
             
             frames = self.id3v2['frames']
+            ordered = self.id3v2.get("frames_ordered") or []
             
             # Frames comuns
             common_frames = {
@@ -927,8 +974,11 @@ class MP3Analyzer:
             }
             
             for frame_id, name in common_frames.items():
-                if frame_id in frames:
-                    lines.append(f"  {name:12}: {frames[frame_id]['text']}")
+                values = [item.get("text") for item in ordered if item.get("id") == frame_id and item.get("text")]
+                if values:
+                    lines.append(f"  {name:12}: {' | '.join(values)}")
+                elif frame_id in frames:
+                    lines.append(f"  {name:12}: {frames[frame_id].get('text')}")
             
             # Frames forenses
             lines.append("")

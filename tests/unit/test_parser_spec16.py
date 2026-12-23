@@ -246,10 +246,10 @@ def test_l_defects_confirmation_record():
     src_isom = Path("src/backend/forensics/video/isom_parser.py").read_text(encoding="utf-8")
     src_jpeg = Path("src/backend/core/metadata/jpeg_markers.py").read_text(encoding="utf-8")
     record["MP3-06"] = 'return 1152 if frame.version == "1" else 576' in src_mp3
-    record["MP3-09"] = "encoding == 2" not in src_mp3.split("def decode_comm_frame")[1][:800]
-    record["MP3-10"] = "unsync" not in src_mp3.lower()
+    record["MP3-09"] = "encoding == 2" in src_mp3.split("def decode_comm_frame")[1][:2000]
+    record["MP3-10"] = "unsync" in src_mp3.lower()
     record["MP3-14"] = 'bitrate_table = self.BITRATES_V1_L3 if layer == "III" else None' in src_mp3
-    record["MP3-21"] = "while pos < len(data) - 10:" in src_mp3
+    record["MP3-21"] = "while pos < len(data) - 10:" not in src_mp3
     record["OPUS-11"] = hasattr(OggOpusAnalyzer(str(AUDIO / "a.opus")), "comment_header")
     record["OPUS-13"] = "OGG_TRUNCATED" in src_opus
     record["OPUS-14"] = "ALTA" not in src_opus
@@ -558,5 +558,76 @@ def test_mp3_job_progress_and_no_filepath(tmp_path: Path):
     summary = Path(result["container_summary_json_path"]).read_text(encoding="utf-8")
     assert "filepath" not in summary
     assert "filepath" not in result
+
+
+def _synchsafe(value: int) -> bytes:
+    return bytes([(value >> 21) & 0x7F, (value >> 14) & 0x7F, (value >> 7) & 0x7F, value & 0x7F])
+
+
+def _id3_frame(frame_id: bytes, payload: bytes) -> bytes:
+    return frame_id + struct.pack(">I", len(payload)) + b"\x00\x00" + payload
+
+
+def _mp3_with_id3(tmp_path: Path, frames: bytes, name: str, flags: int = 0) -> Path:
+    audio = (AUDIO / "a.mp3").read_bytes()[44:]
+    tag = b"ID3\x03\x00" + bytes([flags]) + _synchsafe(len(frames)) + frames
+    path = tmp_path / name
+    path.write_bytes(tag + audio)
+    return path
+
+
+def test_mp3_07_repeated_id3_frames_are_kept(tmp_path: Path):
+    frames = _id3_frame(b"TIT2", b"\x00um") + _id3_frame(b"TIT2", b"\x00dois")
+    analyzer = MP3Analyzer(str(_mp3_with_id3(tmp_path, frames, "repeat.mp3")))
+    analyzer.analyze()
+    titles = [item["text"] for item in analyzer.id3v2["frames_ordered"] if item["id"] == "TIT2"]
+    assert titles == ["um", "dois"]
+
+
+def test_mp3_08_comm_utf16_bom(tmp_path: Path):
+    payload = b"\x01eng" + "desc".encode("utf-16") + b"\x00\x00" + "olá".encode("utf-16")
+    frames = _id3_frame(b"COMM", payload)
+    analyzer = MP3Analyzer(str(_mp3_with_id3(tmp_path, frames, "comm16.mp3")))
+    analyzer.analyze()
+    texts = [item.get("text") for item in analyzer.id3v2["frames_ordered"] if item["id"] == "COMM"]
+    assert texts == ["olá"]
+
+
+def test_mp3_09_comm_utf16be(tmp_path: Path):
+    payload = b"\x02eng" + "desc".encode("utf-16-be") + b"\x00\x00" + "nota".encode("utf-16-be")
+    frames = _id3_frame(b"COMM", payload)
+    analyzer = MP3Analyzer(str(_mp3_with_id3(tmp_path, frames, "commbe.mp3")))
+    analyzer.analyze()
+    texts = [item.get("text") for item in analyzer.id3v2["frames_ordered"] if item["id"] == "COMM"]
+    assert texts == ["nota"]
+
+
+def test_mp3_10_unsync_and_extended_header(tmp_path: Path):
+    raw = _id3_frame(b"TIT2", b"\x00A\xffB")
+    unsync = raw.replace(b"\xff", b"\xff\x00")
+    path = _mp3_with_id3(tmp_path, unsync, "unsync.mp3", flags=0x80)
+    data = bytearray(path.read_bytes())
+    data[6:10] = _synchsafe(len(unsync))
+    path.write_bytes(data)
+    analyzer = MP3Analyzer(str(path))
+    analyzer.analyze()
+    titles = [item["text"] for item in analyzer.id3v2["frames_ordered"] if item["id"] == "TIT2"]
+    assert titles == ["A\xffB"]
+
+    ext = struct.pack(">I", 6) + b"\x00\x00" + b"\x00\x00\x00\x00"
+    frames = ext + _id3_frame(b"TPE1", b"\x00Zed")
+    path2 = _mp3_with_id3(tmp_path, frames, "ext.mp3", flags=0x40)
+    analyzer2 = MP3Analyzer(str(path2))
+    analyzer2.analyze()
+    artists = [item["text"] for item in analyzer2.id3v2["frames_ordered"] if item["id"] == "TPE1"]
+    assert artists == ["Zed"]
+
+
+def test_mp3_21_last_id3_frame_is_kept(tmp_path: Path):
+    frames = _id3_frame(b"TIT2", b"\x00ok") + _id3_frame(b"TXXX", b"")
+    analyzer = MP3Analyzer(str(_mp3_with_id3(tmp_path, frames, "last.mp3")))
+    analyzer.analyze()
+    ids = [item["id"] for item in analyzer.id3v2["frames_ordered"]]
+    assert ids == ["TIT2", "TXXX"]
 
 
