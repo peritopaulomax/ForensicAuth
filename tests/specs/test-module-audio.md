@@ -36,7 +36,9 @@
   - Vendor string contem "whatsapp"
   - pre-skip = 104 (Android) ou 312 (padrao)
   - serial number conhecido
-  - Plataforma identificada com confianca Alta
+  - Origem usa os níveis insuficiente, compatível ou fortemente compatível
+  - Nenhum valor isolado eleva a confiança a Alta
+  - Assinatura sem amostra documentada aparece como não validada
 
 ### TU-AUD-004: Opus Parser - Validacao estrutural
 - **Verificacoes**:

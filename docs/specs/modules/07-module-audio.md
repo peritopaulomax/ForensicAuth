@@ -73,13 +73,10 @@ class ENFAdapter(ForensicPlugin):
 3. Busca por paginas Ogg (`OggS` magic bytes)
 4. Para cada pagina: valida flags (BOS, EOS, CONT), serial number, granule position
 5. Extrai headers Opus: `OpusHead` (canais, pre-skip, input sample rate) e `OpusTags` (vendor string)
-6. Identifica plataforma por assinaturas:
-   - vendor string contendo "whatsapp", "telegram", "discord", "ffmpeg"
-   - pre-skip: 104 = WhatsApp Android; 312 = libopus padrao
-   - serial number: 0x00000000 = WhatsApp Android; 0x00000064 = WhatsApp iOS
+6. Associa características a plataformas com "compatível com"; assinatura sem amostra documentada fica "não validada" e não eleva a confiança
 7. Analisa TOC bytes dos pacotes de audio para verificar modo (SILK/Hybrid/CELT)
-8. Valida estrutura conforme RFC 7845
-9. Gera relatorio textual com assinaturas identificadas e nivel de confianca
+8. Confere CRC Ogg, cobertura de bytes e o fim do arquivo; leitura parcial não afirma conformidade
+9. Gera relatorio textual com achados estruturados, cobertura e versão do parser
 10. Retorna dict com metrics e artifacts
 
 ## Fluxo Interno (Exemplo: WAV IMA ADPCM)

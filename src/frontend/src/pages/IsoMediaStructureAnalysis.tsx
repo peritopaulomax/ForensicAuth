@@ -542,6 +542,27 @@ function SummaryPanel({
         Boxes: {Number(result.box_count || 0)} · Profundidade: {Number(result.depth || 0)} · udta: {udtaCount} · meta:{" "}
         {metaCount}
       </p>
+      {result.parser_version != null && (
+        <p style={{ margin: "0.4rem 0 0", fontSize: "0.82rem" }}>
+          Versão do parser: {String(result.parser_version)}
+        </p>
+      )}
+      {result.coverage && typeof result.coverage === "object" ? (
+        <p style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+          Cobertura: {String((result.coverage as Record<string, unknown>).scanned_bytes ?? "—")} bytes
+          examinados, {String((result.coverage as Record<string, unknown>).unrecognized_bytes ?? "—")} não
+          reconhecidos
+        </p>
+      ) : null}
+      {Array.isArray(result.findings_v2) && (result.findings_v2 as unknown[]).length > 0 ? (
+        <ul style={{ margin: "0.35rem 0 0", paddingLeft: "1.1rem", fontSize: "0.82rem" }}>
+          {(result.findings_v2 as Array<Record<string, unknown>>).map((item, index) => (
+            <li key={`${String(item.code)}-${index}`}>
+              {String(item.code ?? "")}: {String(item.message ?? "")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </AnalysisPanel>
   );
 }

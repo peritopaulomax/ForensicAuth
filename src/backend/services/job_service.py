@@ -364,6 +364,12 @@ class JobService:
                 original_receipt=original_receipt,
                 reproduced_receipt=reproduced_receipt,
                 current_runtime=current_runtime,
+                original_parser_version=str(original_result.get("parser_version"))
+                if original_result.get("parser_version") is not None
+                else None,
+                current_parser_version=str(result.get("parser_version"))
+                if isinstance(result, dict) and result.get("parser_version") is not None
+                else None,
             )
         else:
             reproduced_full = build_reproducibility_record(
@@ -379,6 +385,12 @@ class JobService:
                 reproduced_artifact_sha256=reproduced_full["artifact_sha256"],
                 original_runtime=job.runtime_manifest if isinstance(job.runtime_manifest, dict) else None,
                 current_runtime=current_runtime,
+                original_parser_version=str(original_result.get("parser_version"))
+                if original_result.get("parser_version") is not None
+                else None,
+                current_parser_version=str(result.get("parser_version"))
+                if isinstance(result, dict) and result.get("parser_version") is not None
+                else None,
             )
 
         return {

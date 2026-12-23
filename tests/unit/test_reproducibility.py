@@ -252,6 +252,20 @@ class TestArtifactHashing:
         assert report["status"] == "MATCH"
         assert report["artifact_match"] is True
 
+    def test_compare_reproduction_parser_version_mismatch(self):
+        report = compare_reproduction(
+            technique="opus_parser",
+            determinism_profile="strict",
+            original_artifact_sha256="aaa",
+            reproduced_artifact_sha256="bbb",
+            original_runtime={},
+            current_runtime={},
+            original_parser_version="1.0.0",
+            current_parser_version="2.0.0",
+        )
+        assert report["status"] == "MISMATCH"
+        assert report["message"] == "versão do parser diferente"
+
     def test_compare_reproduction_parallel_mismatch(self):
         report = compare_reproduction(
             technique="prnu",

@@ -103,6 +103,12 @@ export default function AudioContainerParserAnalysis({
     ];
   }, [result, technique]);
 
+  const coverage = (result?.coverage || null) as Record<string, unknown> | null;
+  const findingsV2 = Array.isArray(result?.findings_v2)
+    ? (result?.findings_v2 as Array<Record<string, unknown>>)
+    : [];
+  const parserVersion = result?.parser_version != null ? String(result.parser_version) : null;
+
   if (!caseId) return null;
 
   const processLabel = technique === "mp3_parser" ? "Analisar MP3" : "Analisar Opus";
@@ -127,6 +133,36 @@ export default function AudioContainerParserAnalysis({
 
   const resultPanel = (
     <>
+      {parserVersion && (
+        <p style={{ margin: "0 0 0.6rem", fontSize: "0.82rem", color: "#334155" }}>
+          Versão do parser: {parserVersion}
+          {result?.schema_version != null ? ` · schema ${String(result.schema_version)}` : ""}
+        </p>
+      )}
+
+      {coverage && (
+        <p style={{ margin: "0 0 0.75rem", fontSize: "0.82rem", color: "#334155" }}>
+          Cobertura: {String(coverage.scanned_bytes ?? "—")} bytes examinados,{" "}
+          {String(coverage.unrecognized_bytes ?? "—")} não reconhecidos
+          {coverage.complete === false ? " · análise parcial" : ""}
+        </p>
+      )}
+
+      {findingsV2.length > 0 && (
+        <div style={{ marginBottom: "0.85rem" }}>
+          <p style={{ margin: "0 0 0.35rem", fontSize: "0.82rem", fontWeight: 600, color: "#1e293b" }}>
+            Achados estruturados
+          </p>
+          <ul style={{ margin: 0, paddingLeft: "1.1rem", fontSize: "0.85rem", color: "#334155" }}>
+            {findingsV2.map((item, index) => (
+              <li key={`${String(item.code)}-${index}`} style={{ marginBottom: "0.35rem" }}>
+                [{String(item.severity ?? "")}] {String(item.code ?? "")}: {String(item.message ?? "")}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {summaryChips.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
           {summaryChips.map((chip) => (

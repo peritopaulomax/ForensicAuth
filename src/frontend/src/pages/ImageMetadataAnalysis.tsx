@@ -580,6 +580,31 @@ function JpegStructureTab({ jpeg }: { jpeg: Record<string, unknown> }) {
         </span>
       </div>
 
+      {jpeg.parser_version != null && (
+        <p style={{ fontSize: "0.82rem", color: "#334155" }}>
+          Versão do parser: {String(jpeg.parser_version)}
+        </p>
+      )}
+      {jpeg.coverage && typeof jpeg.coverage === "object" ? (
+        <p style={{ fontSize: "0.82rem", color: "#334155" }}>
+          Cobertura JPEG: {String((jpeg.coverage as Record<string, unknown>).scanned_bytes ?? "—")} bytes
+          examinados, {String((jpeg.coverage as Record<string, unknown>).unrecognized_bytes ?? "—")} não
+          reconhecidos
+          {jpeg.trailing_bytes_after_eoi
+            ? ` · ${String(jpeg.trailing_bytes_after_eoi)} bytes após o EOI`
+            : ""}
+        </p>
+      ) : null}
+      {Array.isArray(jpeg.findings_v2) && (jpeg.findings_v2 as unknown[]).length > 0 ? (
+        <ul style={{ fontSize: "0.82rem", color: "#334155" }}>
+          {(jpeg.findings_v2 as Array<Record<string, unknown>>).map((item, index) => (
+            <li key={`${String(item.code)}-${index}`}>
+              {String(item.code ?? "")}: {String(item.message ?? "")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
       {markers.length > 0 && (
         <section className="jpeg-structure-card">
           <h4 className="jpeg-structure-card__title">Sequência de marcadores JPEG</h4>

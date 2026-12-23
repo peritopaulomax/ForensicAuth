@@ -478,6 +478,8 @@ def compare_reproduction(
     reproduced_artifact_sha256: str,
     original_runtime: dict[str, Any] | None,
     current_runtime: dict[str, Any],
+    original_parser_version: str | None = None,
+    current_parser_version: str | None = None,
 ) -> dict[str, Any]:
     """Build verification report comparing stored vs re-executed analysis."""
     profile = determinism_profile or reproducibility_spec(technique).get(
@@ -501,9 +503,16 @@ def compare_reproduction(
         )
     else:
         status = "MISMATCH"
-        message = "Hash do artefato canonico difere do registrado originalmente."
+        if (
+            original_parser_version
+            and current_parser_version
+            and original_parser_version != current_parser_version
+        ):
+            message = "versão do parser diferente"
+        else:
+            message = "Hash do artefato canonico difere do registrado originalmente."
 
-    if original_artifact_sha256 and not runtime_match:
+    if original_artifact_sha256 and not runtime_match and message != "versão do parser diferente":
         if orig_digest and curr_digest:
             message += " Runtime Docker atual difere do original."
         elif not orig_digest:
@@ -654,6 +663,8 @@ def compare_execution_receipt(
     original_receipt: dict[str, Any] | None,
     reproduced_receipt: dict[str, Any],
     current_runtime: dict[str, Any],
+    original_parser_version: str | None = None,
+    current_parser_version: str | None = None,
 ) -> dict[str, Any]:
     """Compare lightweight execution receipts after re-running a job."""
     profile = (
@@ -682,9 +693,16 @@ def compare_execution_receipt(
         )
     else:
         status = "MISMATCH"
-        message = "Digest de execucao difere do registrado originalmente."
+        if (
+            original_parser_version
+            and current_parser_version
+            and original_parser_version != current_parser_version
+        ):
+            message = "versão do parser diferente"
+        else:
+            message = "Digest de execucao difere do registrado originalmente."
 
-    if original_digest and not runtime_match:
+    if original_digest and not runtime_match and message != "versão do parser diferente":
         if orig_docker and curr_docker:
             message += " Runtime Docker atual difere do original."
         elif not orig_docker:
