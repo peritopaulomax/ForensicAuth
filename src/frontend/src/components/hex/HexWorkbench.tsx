@@ -160,6 +160,8 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   }, []);
 
   const me = useAuthStore((st) => st.user);
+  const revealRef = useRef<((node: HexNode) => void) | null>(null);
+  const onTemplateReveal = useCallback((node: HexNode) => revealRef.current?.(node), []);
   const templates = useHexTemplates({
     evidenceId,
     userId: me?.id ?? null,
@@ -167,6 +169,7 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
     tree,
     bytes,
     say,
+    onReveal: onTemplateReveal,
   });
   const templateAt = templates.applied.length ? templates.fieldAt : undefined;
 
@@ -367,6 +370,8 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
     },
     [select],
   );
+
+  revealRef.current = pick;
 
   const pickField = useCallback(
     (field: OverlayField) => {

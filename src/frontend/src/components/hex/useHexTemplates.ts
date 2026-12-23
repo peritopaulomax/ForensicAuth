@@ -39,6 +39,8 @@ interface Options {
   tree: TreeModel | null;
   bytes: ByteCache | null;
   say: (text: string) => void;
+  /** Chamado quando outro template passa a valer: leva bytes, árvore e inspetor ao primeiro campo dele. */
+  onReveal?: (node: HexNode) => void;
 }
 
 /** Ids negativos para não colidir com os nós do leitor; cor por posição do campo no registro. */
@@ -65,10 +67,21 @@ function remap(nodes: HexNode[], row: HexTemplate | undefined): HexNode[] {
   });
 }
 
-export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say }: Options) {
+export function firstField(nodes: HexNode[]): HexNode | null {
+  const parents = new Set(nodes.map((n) => n.parent_id));
+  let best: HexNode | null = null;
+  for (const n of nodes) {
+    if (n.parent_id == null || parents.has(n.id) || !n.ranges.length) continue;
+    if (!best || n.ranges[0][0] < best.ranges[0][0]) best = n;
+  }
+  return best ?? nodes.find((n) => n.parent_id == null && n.ranges.length) ?? null;
+}
+
+export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say, onReveal }: Options) {
   const [templates, setTemplates] = useState<HexTemplate[]>([]);
   const [listError, setListError] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
+  const activeRef = useRef<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [applied, setApplied] = useState<HexNode[]>([]);
   const [applyError, setApplyError] = useState("");
@@ -99,6 +112,7 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say 
 
   // Trocar de evidência desliga o template aplicado.
   useEffect(() => {
+    activeRef.current = null;
     setActiveId(null);
     setApplied([]);
     setBanner(null);
@@ -109,27 +123,37 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say 
     tree?.setExtra(applied.length ? applied : null);
   }, [tree, applied]);
 
+  /** Aplica o template e devolve o primeiro campo lido por ele (ou a raiz), para levar a seleção até lá. */
   const apply = useCallback(
-    async (id: string | null, list?: HexTemplate[]) => {
+    async (id: string | null, list?: HexTemplate[]): Promise<HexNode | null> => {
+      const switched = id !== activeRef.current;
+      activeRef.current = id;
       setActiveId(id);
       setApplyError("");
       if (!id) {
         setApplied([]);
         setBanner(null);
-        return;
+        return null;
       }
       const row = (list ?? templates).find((t) => t.id === id);
       try {
         const res = await applyTemplate(evidenceId, id);
-        setApplied(remap(res.nodes, row));
+        const mapped = remap(res.nodes, row);
+        // Já registra na árvore: quem navega logo em seguida precisa achar os pais do campo.
+        tree?.setExtra(mapped.length ? mapped : null);
+        setApplied(mapped);
         setBanner(res.banner);
+        const first = firstField(mapped);
+        if (first && switched) onReveal?.(first);
+        return first;
       } catch (err) {
         setApplied([]);
         setBanner(null);
         setApplyError(toHexError(err).message);
+        return null;
       }
     },
-    [evidenceId, templates],
+    [evidenceId, templates, tree, onReveal],
   );
 
   const leaves: Leaf[] = useMemo(() => {
