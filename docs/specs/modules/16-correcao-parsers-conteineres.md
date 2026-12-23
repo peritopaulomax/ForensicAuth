@@ -1,6 +1,6 @@
 # 16 — Correção dos parsers de contêineres (MP3, Ogg/Opus, ISOBMFF, JPEG)
 
-- **Status:** Fases 0 a 6 no branch `spec-16-correcao-parsers-conteineres`; entrega em `16-entrega-correcao-parsers.md`. Seção 12.4, TU-PAR-012 e a meta de memória do MP3 permanecem pendentes
+- **Status:** Fases 0 a 6 no branch `spec-16-correcao-parsers-conteineres`; entrega em `16-entrega-correcao-parsers.md`. A meta de memória do MP3 de 500 MB foi medida de novo. Seção 12.4 e TU-PAR-012 permanecem pendentes
 - **Tipo:** plano de ação + especificação
 - **Base analisada:** commit `e8b175c` (17/12/2026)
 - **Audiência:** desenvolvedores, agentes de código, revisores forenses

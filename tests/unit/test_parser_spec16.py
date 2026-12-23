@@ -506,9 +506,9 @@ def test_tu_par_001_mp3_regions_cover_file(name: str):
 
 def test_mp3_06_mpeg2_uses_576_samples():
     analyzer, report = _mp3_report("emenda.mp3")
-    mpeg2 = [frame for frame in analyzer.frames if frame.version == "2"]
-    assert mpeg2
-    assert analyzer._samples_per_frame(mpeg2[0]) == 576
+    mpeg2 = analyzer.frames.example_by_version.get("2")
+    assert mpeg2 is not None
+    assert analyzer._samples_per_frame(mpeg2) == 576
     assert GOLDEN["mp3"]["emenda.mp3"]["duration_structural"] == pytest.approx(analyzer.duration_structural, abs=1e-5)
     assert "40.12" in report
 

@@ -2,7 +2,7 @@
 
 - **Branch:** `spec-16-correcao-parsers-conteineres`
 - **Base:** `e8b175c`
-- **HEAD desta entrega:** `495559d`
+- **HEAD desta entrega:** memória do MP3 corrigida neste fechamento; o commit anterior da nota é `007b84b`
 - **Data:** 22/12/2026
 - **Merge e deploy:** não feitos
 - **Spec 17:** não implementada
@@ -26,6 +26,8 @@ Esta nota registra o que foi executado e o que ficou de fora. Não declara a spe
 | `876b258` | Chave `_on_progress` nos plugins fora do parser |
 | `9d17dba` | Cobertura JPEG: entropia após RST não é lacuna |
 | `495559d` | Cabeçalho ISOBMFF inválido vira bytes não reconhecidos |
+| `007b84b` | Nota de entrega |
+| memória | O parser MP3 agrega contagens e retém só amostra, mudanças, lacunas e achados |
 
 ## Estado por ID
 
@@ -90,7 +92,7 @@ Na fase 0, os testes novos falhavam com `--runxfail` por asserção, não por im
 
 ## Nove arquivos, antes e depois
 
-O “antes” é o parser de `e8b175c`. O “depois” foi medido de novo em `495559d`.
+O “antes” é o parser de `e8b175c`. O “depois” foi medido em `495559d` e conferido de novo depois da mudança de memória. Os nove arquivos deram o mesmo resultado.
 
 | Arquivo | Antes | Depois |
 |---|---|---|
@@ -135,15 +137,19 @@ Comando do backend, ambiente `forensicauth`, `PYTHONPATH=src/backend`:
 pytest tests/unit tests/integration -m "not weights and not gpu" -q --tb=line
 ```
 
-Resultado após os dois últimos commits: **5 failed, 814 passed, 7 skipped, 25 deselected**.
+Resultado depois da correção de memória: **5 failed, 814 passed, 7 skipped, 25 deselected**.
 
-Falhas fora desta spec:
+As cinco falhas, comparadas com o mesmo teste em worktree destacada de `e8b175c`:
 
-- `tests/unit/test_auth.py::TestUserService::test_trim_migration_fixes_legacy_whitespace` — `ensure_trim_usernames_and_emails` ausente em `app.db_migrations`
-- `tests/unit/test_jobs.py::TestJobService::test_submit_job_valid` — o resultado traz campos extras de citação de evidência, alteração local não commitada
-- `tests/unit/test_plugin_contracts.py::test_zero_grid_runtime_via_plugin` — `libzero.so_` não carrega porque falta `libtiff.so.5`
-- `tests/unit/test_repo_forbidden_names.py::test_forbidden_legacy_names_absent_from_root` — sobra `tmp/` na raiz
-- `tests/unit/test_truvil.py::test_truvil_runtime_status_shape` — checkpoint TruVIL ausente
+| Teste | Erro neste branch | Em `e8b175c` | Classificação |
+|---|---|---|---|
+| `tests/unit/test_auth.py::TestUserService::test_trim_migration_fixes_legacy_whitespace` | `ImportError: cannot import name 'ensure_trim_usernames_and_emails' from 'app.db_migrations'` | o mesmo `ImportError` | fora da spec |
+| `tests/unit/test_jobs.py::TestJobService::test_submit_job_valid` | `AssertionError`: o resultado inclui `evidence_citation` e `evidence_original_filename` além de `threshold` | passou | não é fora da spec; vem da alteração local não commitada em `job_service.py` |
+| `tests/unit/test_plugin_contracts.py::test_zero_grid_runtime_via_plugin` | `libzero.so_` não carrega: `libtiff.so.5: cannot open shared object file` | o mesmo erro | fora da spec |
+| `tests/unit/test_repo_forbidden_names.py::test_forbidden_legacy_names_absent_from_root` | `AssertionError: sobras na raiz: ['tmp']` | passou; a worktree não tem `tmp/` | não é fora da spec; a pasta `tmp/` não rastreada está só na árvore atual |
+| `tests/unit/test_truvil.py::test_truvil_runtime_status_shape` | `Checkpoint TruVIL ausente` e o caminho aponta para o diretório temporário criado por `test_huggingface_cache_ignores_incomplete_env_cache` | o mesmo erro, com o mesmo desvio de caminho | fora da spec |
+
+Isolado, o teste TruVIL passa nas duas árvores. Ele falha na suíte porque o teste anterior de cache deixa `MODELS_DIR` resolvido para o diretório temporário.
 
 Skips:
 
@@ -155,7 +161,7 @@ Skips:
 
 `tests/unit/test_parser_spec16.py` e `tests/unit/test_progress_callback_key.py`: 64 passaram depois do último commit.
 
-Frontend, `npm run test -- --run`, executado antes dos dois últimos commits, que não alteram o frontend: **1 failed, 132 passed**, mais um erro não tratado.
+Frontend, `npm run test -- --run`, repetido neste fechamento: **1 failed, 132 passed**, mais um erro não tratado.
 
 - Falha: `src/config/mediaAnalysisGroups.test.ts` espera os grupos PDF sem `pdf-inspetor`. A alteração local não commitada inclui esse grupo.
 - Erro: `IntersectionObserver is not defined` em `EvidenceThumbnail.tsx`, durante `MediaEvidenceSelector.test.tsx`.
@@ -164,12 +170,16 @@ A suíte geral não está verde.
 
 ## Tempo e memória
 
-| Arquivo | Tamanho | Tempo | RSS máximo | Resultado |
-|---|---|---|---|---|
-| MP3 de 500 MB | 512000878 bytes | 7,485 s | 1048116 KB | 1225002 quadros, cobertura completa |
-| Opus de 1 hora, 64 kbps | 39620895 bytes | 3,453 s | 134284 KB | 3603 páginas, 180003 pacotes, cobertura completa, payload de página não retido |
+Medição anterior, com um `FrameInfo` por quadro: MP3 de 500 MB em 7,485 s e RSS máximo 1048116 KB.
 
-O tempo do MP3 de 500 MB ficou abaixo de 60 s. A memória do MP3 passou da meta de 300 MB da seção 10, porque cada quadro permanece em `FrameInfo`. O Opus ficou abaixo dessa meta.
+Medição depois de agregar os quadros. O pico foi lido em `/proc/self/status` no instante de maior `VmRSS`.
+
+| Arquivo | Tamanho | Tempo | RSS máximo | RssAnon | RssFile | RssShmem | Resultado |
+|---|---|---|---|---|---|---|---|
+| MP3 de 500 MB | 512000878 bytes | 6,71 s | 23480 KB | 7344 KB | 6884 KB | 9252 KB | 1225002 quadros, amostra de 32, 3 regiões, cobertura completa |
+| Opus de 1 hora, 64 kbps | 39620895 bytes | 3,496 s | 135508 KB | 90236 KB | 6892 KB | 38380 KB | 3603 páginas, 180003 pacotes, cobertura completa, payload de página não retido |
+
+`/usr/bin/time -v` no mesmo MP3 registrou RSS máximo de 22112 KB. A soma de RssAnon, RssFile e RssShmem no pico amostrado é o RSS desse instante. Os dois arquivos ficaram abaixo da meta de 300 MB. O parser MP3 não guarda um objeto por quadro.
 
 ## Telas
 
@@ -186,7 +196,7 @@ Caso `JEC - Exemplos` (`eeaf925b-1c3a-45b7-a835-f9ca979638b7`):
 - 12.4 permanece pendente.
 - TU-PAR-012 não foi implementado.
 - 12.3 ficou parcial.
-- A meta de memória de 300 MB não foi atingida no MP3 de 500 MB.
+- A meta de memória de 300 MB foi medida de novo no MP3 de 500 MB e ficou abaixo do limite.
 - `MP3_RESERVOIR` continua experimental.
 - Assinaturas Opus em `reference_data/container_signatures/opus.yaml` continuam não validadas.
 - Análises antigas não foram reprocessadas.
@@ -199,7 +209,7 @@ Caso `JEC - Exemplos` (`eeaf925b-1c3a-45b7-a835-f9ca979638b7`):
 | Risco | Classe | O que pode falhar | Como detectar | Como recuperar | Residual |
 |---|---|---|---|---|---|
 | Achado estrutural lido como fraude | Alto | `JPEG_GAP` ou `MP3_GAP` em arquivo legítimo | comparar achado com causa possível no relatório | reexecutar na versão corrigida; não reescrever laudo antigo automaticamente | resultados já gravados conservam o texto da versão que os gerou |
-| Memória do MP3 longo | Médio | processo do worker cresce perto de 1 GB | RSS do worker durante MP3 grande | cancelar o job; limite de 600 s | a lista de quadros continua proporcional ao arquivo |
+| Memória do MP3 longo | Baixo | um arquivo hostil com milhões de lacunas ainda acumula achados | RSS e contagem de achados durante o job | cancelar o job; limite de 600 s | a amostra de quadros fica limitada; a lista de lacunas ainda cresce com o número de lacunas |
 | Worker antigo | Alto | job novo sai com o parser anterior | resumo sem `parser_version` ou com `filepath` | reiniciar o worker CPU e reexecutar | vários workers antigos estavam na mesma fila durante a verificação |
 | Similaridade | Alto | região desconhecida entrar no grafo ou nos marcadores | `test_tu_par_016` e hash dos marcadores de `a.jpg` | reverter o commit que alterou a árvore | a comparação de arquivos defeituosos pode mudar de propósito |
 | 12.4 ausente | Alto | falso alerta em gravação real | conjunto real ainda não reunido | não usar esta entrega como validação de campo | a spec não pode ser declarada validada em amostra real |

@@ -62,9 +62,10 @@ def _mp3_encoder(analyzer: Any) -> str:
 
 def _mp3_findings(analyzer: Any) -> list[str]:
     findings: list[str] = []
-    bitrates = list({f.bitrate for f in analyzer.frames}) if analyzer.frames else []
-    versions = {f.version for f in analyzer.frames} if analyzer.frames else set()
-    samplerates = {f.samplerate for f in analyzer.frames} if analyzer.frames else set()
+    frames = analyzer.frames
+    bitrates = list(getattr(frames, "bitrates", ())) if frames else []
+    versions = set(getattr(frames, "versions", ())) if frames else set()
+    samplerates = set(getattr(frames, "samplerates", ())) if frames else set()
 
     if len(bitrates) > 1:
         findings.append("Bitrate variável observado (informativo)")
@@ -92,9 +93,10 @@ def run_mp3_parser_job(evidence_path: str, parameters: dict[str, Any] | None = N
     report_progress(on_progress, 1, "Iniciando parser MP3")
     report = analyzer.analyze()
 
-    frames = analyzer.frames or []
-    bitrates = sorted({f.bitrate for f in frames})
-    samplerates = sorted({f.samplerate for f in frames})
+    frames = analyzer.frames
+    sample = list(getattr(frames, "sample", frames[:32] if frames else []))
+    bitrates = sorted(getattr(frames, "bitrates", ()))
+    samplerates = sorted(getattr(frames, "samplerates", ()))
     encoder = _mp3_encoder(analyzer)
     findings = _mp3_findings(analyzer)
 
@@ -106,7 +108,7 @@ def run_mp3_parser_job(evidence_path: str, parameters: dict[str, Any] | None = N
         "parser_version": getattr(analyzer, "parser_version", "2.0.0"),
         "file_size": analyzer.filesize,
         "frame_count": len(frames),
-        "frames_sample": [_safe_json(f) for f in frames[:32]],
+        "frames_sample": [_safe_json(f) for f in sample],
         "sample_of": len(frames),
         "bitrates_kbps": bitrates,
         "samplerates_hz": samplerates,
