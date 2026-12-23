@@ -11,6 +11,7 @@ from array import array
 
 from forensics.binary_map.builder import MapBuilder
 from forensics.binary_map.fmt import num
+from forensics.binary_map.readers.isobmff_fields import describe
 from forensics.binary_map.source import ByteSource
 
 SPEC = "ISO/IEC 14496-12"
@@ -133,11 +134,14 @@ def _walk(src, builder, parent, start, end, ctx, depth) -> None:
         elif kind in _CONTAINERS:
             if kind == b"trak":
                 ctx["track"] = {"node": node}
+                ctx["handler"] = None
                 ctx["tracks"].append(ctx["track"])
             if kind in (b"moof", b"mvex"):
                 ctx["fragmented"] = True
-            child = body + (4 if kind == b"meta" else 0)
-            if kind == b"meta":
+            # No MOV da Apple, `meta` não tem versão e opções: a primeira caixa vem logo depois do tipo.
+            versioned = kind == b"meta" and src.read(body + 4, 4) != b"hdlr"
+            child = body + (4 if versioned else 0)
+            if versioned:
                 builder.add(node, "versao_flags", "Versão e flags", "u32be", [[body, 4]], category=category, spec_ref=SPEC)
             _walk(src, builder, node, child, offset + size, ctx, depth + 1)
             if kind == b"trak":
@@ -145,7 +149,11 @@ def _walk(src, builder, parent, start, end, ctx, depth) -> None:
         else:
             if kind in _TABLES and ctx["track"] is not None:
                 ctx["track"].setdefault(kind.decode("ascii"), (body, body_len, node))
-            if body_len > 0:
+                if kind == b"hdlr":
+                    ctx["handler"] = src.read(body + 8, 4).decode("latin-1", "replace")
+            known = describe(src, builder, kind, node, body, body_len, category, SPEC, ctx,
+                             lambda inner, a, b: _walk(src, builder, inner, a, b, ctx, depth + 2))
+            if body_len > 0 and not known:
                 builder.add(node, "conteudo", "Conteúdo", "bytes", [[body, body_len]],
                             display=f"{num(body_len)} bytes", category=category, spec_ref=SPEC)
         offset += size

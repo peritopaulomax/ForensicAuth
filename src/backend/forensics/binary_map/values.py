@@ -31,7 +31,11 @@ def inspect_at(src: ByteSource, offset: int) -> dict:
         mp4 = out["big"]["u32"]
         if mp4:
             out["mp4_be"] = (datetime(1904, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=mp4)).isoformat()
+        out["dos_le"] = dos_date(out["little"]["u32"])
+        out["dos_be"] = dos_date(out["big"]["u32"])
     if len(data) >= 8:
+        out["filetime_le"] = filetime(struct.unpack_from("<Q", data)[0])
+        out["filetime_be"] = filetime(struct.unpack_from(">Q", data)[0])
         out["little"]["u64"] = struct.unpack_from("<Q", data)[0]
         out["big"]["u64"] = struct.unpack_from(">Q", data)[0]
     if len(data) >= 3:
@@ -49,6 +53,23 @@ def inspect_at(src: ByteSource, offset: int) -> dict:
     out["syncsafe"] = _syncsafe(data)
     out["bits"] = f"{data[0]:08b}" if data else ""
     return out
+
+
+def dos_date(value: int) -> str | None:
+    """Data do MS-DOS e do ZIP: data nos 16 bits altos, hora nos baixos, sem fuso, em passos de 2 s."""
+    day, clock = value >> 16, value & 0xFFFF
+    try:
+        return datetime((day >> 9) + 1980, day >> 5 & 15, day & 31, clock >> 11, clock >> 5 & 63, (clock & 31) * 2).isoformat()
+    except ValueError:
+        return None
+
+
+def filetime(value: int) -> str | None:
+    """Data do Windows: unidades de 100 ns desde 1601, em UTC."""
+    try:
+        return (datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=value // 10)).isoformat() if value else None
+    except OverflowError:
+        return None
 
 
 def _finite(value: float) -> float | None:

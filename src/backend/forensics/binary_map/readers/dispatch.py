@@ -7,6 +7,7 @@ from forensics.binary_map.identify import identify
 from forensics.binary_map.readers import (
     asf,
     audio_frames,
+    bitmap,
     gif,
     isobmff,
     jpeg,
@@ -50,11 +51,11 @@ def read_structure(src: ByteSource, filename: str = "") -> tuple[MapBuilder, dic
     elif fmt == "jpeg":
         jpeg.read_jpeg(src, builder)
     elif fmt == "png":
-        simple.read_png(src, builder)
+        bitmap.read_png(src, builder)
     elif fmt == "tiff":
         tiff.read_tiff(src, builder)
     elif fmt == "bmp":
-        simple.read_bmp(src, builder)
+        bitmap.read_bmp(src, builder)
     elif fmt == "aac":
         audio_frames.read_aac(src, builder)
     elif fmt == "mpegts":

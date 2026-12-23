@@ -1,61 +1,11 @@
-"""Leitores de PNG, BMP e JBIG2."""
+"""Leitor de JBIG2 e de arquivo sem formato conhecido."""
 
 from __future__ import annotations
 
 import struct
-import zlib
 
 from forensics.binary_map.builder import MapBuilder
 from forensics.binary_map.source import ByteSource
-
-
-def read_png(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "png", "PNG", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="PNG")
-    builder.add(root, "signature", "Assinatura", "bytes", [[0, 8]], spec_ref="PNG")
-    offset = 8
-    saw_iend = False
-    while offset + 12 <= src.size:
-        length = struct.unpack(">I", src.read(offset, 4))[0]
-        ctype = src.read(offset + 4, 4)
-        total = 12 + length
-        if offset + total > src.size:
-            builder.finding("GEN_SIZE", "high", "Chunk PNG truncado", [[offset, src.size - offset]])
-            builder.coverage.paint(offset, src.size - offset, "invalid")
-            return
-        data = src.read(offset + 8, length)
-        crc_stored = struct.unpack(">I", src.read(offset + 8 + length, 4))[0]
-        crc_calc = zlib.crc32(ctype + data) & 0xFFFFFFFF
-        status = "field" if crc_calc == crc_stored else "invalid"
-        name = ctype.decode("latin-1", "replace")
-        node = builder.add(root, name, name, "chunk", [[offset, total]], value=length, status=status, spec_ref="PNG")
-        builder.add(node, "crc", "CRC", "u32be", [[offset + 8 + length, 4]], value=crc_stored, status=status)
-        if crc_calc != crc_stored:
-            builder.finding("GEN_CHECKSUM", "high", f"CRC do chunk {name} não confere", [[offset + 8 + length, 4]])
-        if ctype == b"IDAT":
-            builder.coverage.paint(offset + 8, length, "opaque")
-        offset += total
-        if ctype == b"IEND":
-            saw_iend = True
-            break
-    if offset < src.size:
-        builder.coverage.paint(offset, src.size - offset, "unknown")
-        builder.finding("GEN_TRAILING" if saw_iend else "GEN_UNKNOWN", "medium", f"{src.size - offset} bytes após a estrutura PNG", [[offset, src.size - offset]])
-
-
-def read_bmp(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "bmp", "BMP", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="BMP")
-    if src.size < 54:
-        builder.finding("GEN_SIZE", "high", "BMP menor que o cabeçalho", [[0, src.size]])
-        return
-    header = src.read(0, 54)
-    pixel_off = struct.unpack_from("<I", header, 10)[0]
-    dib = struct.unpack_from("<I", header, 14)[0]
-    builder.add(root, "file_header", "Cabeçalho", "struct", [[0, 14]], spec_ref="BMP")
-    builder.add(root, "dib", "DIB", "struct", [[14, min(dib, src.size - 14)]], value=dib, spec_ref="BMP")
-    if pixel_off > 14 + dib and pixel_off <= src.size:
-        builder.add(root, "gap", "Espaço até os pixels", "bytes", [[14 + dib, pixel_off - (14 + dib)]], status="padding", spec_ref="BMP")
-    if pixel_off < src.size:
-        builder.add(root, "pixels", "Pixels", "bytes", [[pixel_off, src.size - pixel_off]], status="opaque", spec_ref="BMP")
 
 
 def read_jbig2(src: ByteSource, builder: MapBuilder) -> None:

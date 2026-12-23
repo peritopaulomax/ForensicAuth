@@ -461,6 +461,14 @@ TECHNIQUE_PROVENANCE_CONTRACT: dict[str, dict[str, Any]] = {
             "vilocal_input_preview.png",
         ],
     },
+    "hex_inspector": {
+        "parent_roles": ["input", "reference"],
+        "min_parameters": ["export_kind", "reader_version"],
+        "savable_artifacts": [
+            "quadro-*.png", "quadro-*.txt", "bytes-*.bin", "conteudo-*", "entropia.png",
+            "histograma.png", "histograma.csv", "achados.csv", "estrutura.csv", "comparacao.csv",
+        ],
+    },
     "videofact": {
         "parent_roles": ["input"],
         "min_parameters": ["mode"],

@@ -325,7 +325,7 @@ class _Zip(Walker):
         self.checked += total
         if failed or total != size or value != crc:
             self.bad.append((start, max(1, stop - start)))
-            self.b.update(box.id, has_finding=True)
+            self.b.mark(box.id, "high")
 
     def properties(self, part: str, raw: bytes) -> None:
         """Propriedades do documento. Entidades não são aceitas: o conteúdo é de terceiros."""

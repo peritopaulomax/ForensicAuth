@@ -18,7 +18,7 @@ OVERLAY_FIELD_CAP = 20_000
 _NODE_COLUMNS = (
     "id", "parent_id", "name", "label", "type", "ranges", "bits", "value", "display", "status",
     "nature", "spec_ref", "view", "children_count", "category", "help", "time", "duration",
-    "has_finding", "lo", "hi",
+    "has_finding", "finding", "lo", "hi",
 )
 
 
@@ -72,6 +72,7 @@ def write_index(path: Path, payload: dict) -> None:
                 time REAL,
                 duration REAL,
                 has_finding INTEGER,
+                finding TEXT,
                 lo INTEGER,
                 hi INTEGER
             );
@@ -110,7 +111,7 @@ def write_index(path: Path, payload: dict) -> None:
                     json.dumps(ranges), json.dumps(node["bits"]), json.dumps(node["value"]),
                     node["display"], node["status"], node["nature"], node["spec_ref"], node["view"],
                     node["children_count"], node.get("category"), node.get("help") or "",
-                    node.get("time"), node.get("duration"), int(bool(node.get("has_finding"))), start, end,
+                    node.get("time"), node.get("duration"), int(bool(node.get("has_finding"))), node.get("finding"), start, end,
                 )
             )
             if node["view"] != "file":
@@ -262,6 +263,7 @@ def _series_page(conn, parent_id, cursor, limit) -> list[dict]:
                     "time": None,
                     "duration": None,
                     "has_finding": False,
+                    "finding": None,
                 }
             )
         if len(out) >= limit:
@@ -402,4 +404,5 @@ def _node(row: sqlite3.Row) -> dict:
         "time": row["time"],
         "duration": row["duration"],
         "has_finding": bool(row["has_finding"]),
+        "finding": row["finding"],
     }

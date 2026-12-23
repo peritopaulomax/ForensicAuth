@@ -368,23 +368,3 @@ def test_inspector_values_are_json_safe(tmp_path):
         for key in ("f32", "f64"):
             value = payload[order].get(key)
             assert value is None or math.isfinite(value)
-
-
-def test_proof_contains_hash_offset_and_template_fields(tmp_path):
-    from forensics.binary_map.proof import proof_text, write_png
-    text = proof_text(
-        filename="a.opus",
-        sha256="abc",
-        offset=4,
-        data=b"OggS",
-        reader_version="1.0.0",
-        truncated=True,
-    )
-    assert "sha256: abc" in text
-    assert "offset: 4" in text
-    assert "template: nenhum" in text
-    assert "versao_template: nenhum" in text
-    assert "corte:" in text
-    png = tmp_path / "q.png"
-    write_png(png, text)
-    assert png.read_bytes().startswith(b"\x89PNG")

@@ -7,11 +7,10 @@ from pathlib import Path
 
 from forensics.binary_map import READER_BUNDLE_VERSION
 from forensics.binary_map.coverage import summarize
+from forensics.binary_map.explain import explain
 from forensics.binary_map.index_store import index_path, write_index
 from forensics.binary_map.readers.dispatch import read_structure
 from forensics.binary_map.source import ByteSource
-
-FLAG_LIMIT = 1000
 
 
 def _covered(findings: list[dict], start: int, length: int) -> bool:
@@ -50,7 +49,6 @@ def build_map(path: str | Path, filename: str = "", expected_sha256: str | None 
             )
         regions = builder.coverage.finalize()
         explained = list(builder.findings)
-        generic = 0
         for region in regions:
             if region["length"] <= 0 or region["status"] not in ("unknown", "unreferenced"):
                 continue
@@ -72,9 +70,8 @@ def build_map(path: str | Path, filename: str = "", expected_sha256: str | None 
                     [[region["start"], region["length"]]],
                     causes=["entrada ausente na tabela", "resto de conteúdo removido"],
                 )
-            if generic < FLAG_LIMIT:
-                builder.flag_nodes_covering(region["start"], min(region["length"], 1))
-            generic += 1
+        builder.mark_pending()
+        explain(builder.nodes, info["format"])
         builder.findings.sort(key=lambda item: item["anchor"])
         reader_bytes = Path(__file__).read_bytes()
         payload = {

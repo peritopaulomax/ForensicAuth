@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
+
 from forensics.binary_map.coverage import CoverageMap
 
 FORBIDDEN = ("adulterado", "falso", "fraude")
@@ -16,6 +18,10 @@ _DEFAULT_CATEGORY = {
     "unknown": "unknown",
     "invalid": "invalid",
 }
+
+
+PENDING_LIMIT = 10_000
+_SEVERITY_RANK = {"info": 1, "low": 2, "medium": 3, "high": 4}
 
 
 class MapBuilder:
@@ -33,6 +39,7 @@ class MapBuilder:
         self._next_id = 1
         self._by_id: dict[int, dict] = {}
         self.partial = False
+        self._pending: list[tuple[int, str]] = []
         self.stop_reason: str | None = None
 
     def add(
@@ -89,6 +96,7 @@ class MapBuilder:
             "time": time,
             "duration": duration,
             "has_finding": False,
+            "finding": None,
         }
         self.nodes.append(node)
         self._by_id[node_id] = node
@@ -153,27 +161,36 @@ class MapBuilder:
                 "data": data or {},
             }
         )
+        if node_id is not None:
+            self.mark(node_id, severity)
+        elif ranges and len(self._pending) < PENDING_LIMIT:
+            self._pending.append((int(ranges[0][0]), severity))
+
+    def mark(self, node_id: int | None, severity: str) -> None:
+        """Achado do próprio item. Os de cima só ficam sabendo que há algo dentro deles."""
         current = self._by_id.get(node_id) if node_id is not None else None
+        if current is not None and _SEVERITY_RANK[severity] > _SEVERITY_RANK.get(current["finding"], 0):
+            current["finding"] = severity
         while current is not None:
             current["has_finding"] = True
             current = self._by_id.get(current["parent_id"]) if current["parent_id"] is not None else None
 
-    def flag_nodes_covering(self, offset: int, length: int) -> None:
-        """Marca o nó mais específico que contém o trecho e seus ancestrais."""
-        best = None
+    def mark_pending(self) -> None:
+        """Achado sem item indicado pelo leitor: marca o menor item que contém o começo do trecho."""
+        pending = sorted((start, severity) for start, severity in self._pending)
+        starts = [start for start, _ in pending]
+        best: list[tuple[int, int] | None] = [None] * len(pending)
         for node in self.nodes:
             if node["view"] != "file":
                 continue
             for start, size in node["ranges"]:
-                if start <= offset and offset + length <= start + size:
-                    if best is None or size < best[1]:
-                        best = (node["id"], size)
-                    break
-        if best is not None:
-            current = self._by_id.get(best[0])
-            while current is not None:
-                current["has_finding"] = True
-                current = self._by_id.get(current["parent_id"]) if current["parent_id"] is not None else None
+                for i in range(bisect_left(starts, start), bisect_left(starts, start + size)):
+                    if best[i] is None or size <= best[i][0]:
+                        best[i] = (size, node["id"])
+        for (_, severity), found in zip(pending, best):
+            if found is not None:
+                self.mark(found[1], severity)
+        self._pending = []
 
     def mark_time(self, offset: int, seconds: float, precision: str) -> None:
         self.time_marks.append({"offset": offset, "seconds": seconds, "precision": precision})

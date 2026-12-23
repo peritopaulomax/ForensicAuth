@@ -86,6 +86,10 @@ class ForensicPlugin(ABC):
         """
         ...
 
+    def reproduce(self, evidence_path: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
+        """Run the analysis again to check a finished job. Override when `analyze` reuses a cache."""
+        return self.analyze(evidence_path, parameters)
+
     @abstractmethod
     def validate_parameters(self, parameters: Dict[str, Any]) -> Tuple[bool, str]:
         """Validate the provided parameters for this plugin.

@@ -9,6 +9,7 @@ import io
 import random
 import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -381,3 +382,85 @@ def test_item_limit_is_declared_and_not_counted_as_read(tmp_path, monkeypatch, n
     assert any(n["label"] == "Itens não expandidos" for n in full["nodes"])
     assert full["coverage_summary"]["bytes"]["field"] < whole["coverage_summary"]["bytes"]["field"]
     assert len(data) == full["file_size"]
+
+
+def _png(*chunks: tuple[bytes, bytes]) -> bytes:
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    return b"\x89PNG\r\n\x1a\n" + b"".join(chunk(*c) for c in chunks)
+
+
+_IHDR = (b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 2, 0, 0, 0))
+_IDAT = (b"IDAT", zlib.compress(b"\0" + bytes(6)))
+
+
+def test_png_reads_each_field_and_marks_the_wrong_crc(tmp_path):
+    data = _png(_IHDR, (b"tIME", struct.pack(">HBBBBB", 2026, 12, 23, 10, 20, 30)), (b"tEXt", b"Software\0GIMP"), _IDAT, (b"IEND", b""))
+    payload = _map(tmp_path, data, "a.png")
+    assert payload["nodes"][0]["display"] == "2 × 1 · RGB, 24 bits por pixel" and payload["findings"] == []
+    assert _find(payload, "IHDR", "Largura")["display"] == "2 px"
+    assert _find(payload, "tIME")["display"] == "23/12/2026 10:20:30 UTC"
+    assert _find(payload, "tEXt")["display"] == "Software: GIMP"
+    broken = bytearray(data)
+    broken[19] ^= 1
+    payload = _map(tmp_path, bytes(broken), "a.png")
+    assert _codes(payload) == ["GEN_CHECKSUM"]
+    assert _find(payload, "IHDR", "CRC")["finding"] == "high"
+    assert _codes(_map(tmp_path, data + b"extra", "a.png")) == ["GEN_TRAILING"]
+    assert "GEN_SIZE" in _codes(_map(tmp_path, data[:60], "a.png"))
+
+
+def _bmp(width: int = 3, height: int = 2, gap: bytes = b"") -> bytes:
+    pixels = bytes(((width * 24 + 31) // 32) * 4 * abs(height))
+    start = 54 + len(gap)
+    return struct.pack("<2sIHHI", b"BM", start + len(pixels), 0, 0, start) + struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, 0, 0, 0, 0, 0) + gap + pixels
+
+
+def test_bmp_reads_each_field_and_reports_hidden_and_extra_bytes(tmp_path):
+    payload = _map(tmp_path, _bmp(), "a.bmp")
+    assert payload["nodes"][0]["display"] == "3 × 2 · 24 bits" and payload["findings"] == []
+    assert _codes(_map(tmp_path, _bmp(gap=b"oculto!!"), "a.bmp")) == ["GEN_UNKNOWN"]
+    assert set(_codes(_map(tmp_path, _bmp() + b"fim", "a.bmp"))) == {"GEN_FIELD", "GEN_TRAILING"}
+    assert "GEN_SIZE" in _codes(_map(tmp_path, _bmp()[:-4], "a.bmp"))
+
+
+def _box(kind: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", 8 + len(body)) + kind + body
+
+
+def test_mov_dates_rotation_and_apple_tags(tmp_path):
+    seconds = 3_880_000_000
+    turn = struct.pack(">9i", 0, 65536, 0, -65536, 0, 0, 1080 << 16, 0, 1 << 30)
+    mvhd = _box(b"mvhd", struct.pack(">IIIII", 0, seconds, seconds, 600, 1200) + struct.pack(">iH10x", 65536, 256) + turn + bytes(24) + struct.pack(">I", 2))
+    names = b"com.apple.quicktime.model"
+    keys = _box(b"keys", struct.pack(">II", 0, 1) + _box(b"mdta", names))
+    item = struct.pack(">I", 8 + 16 + 9) + struct.pack(">I", 1) + _box(b"data", struct.pack(">II", 1, 0) + b"iPhone 15")
+    # No MOV, meta não tem versão e opções.
+    meta = _box(b"meta", _box(b"hdlr", bytes(8) + b"mdta" + bytes(13)) + keys + _box(b"ilst", item))
+    payload = _map(tmp_path, _box(b"ftyp", b"qt  " + bytes(4) + b"qt  ") + _box(b"moov", mvhd + meta), "a.mov")
+    assert payload["findings"] == []
+    assert _find(payload, "moov", "mvhd", "Data de criação")["display"] == "13/12/2026 09:46:40 UTC"
+    assert _find(payload, "moov", "mvhd", "Matriz de exibição")["display"].startswith("girar 90°")
+    assert _find(payload, "moov", "mvhd")["display"].startswith("0:02,00")
+    assert _find(payload, "moov", "meta", "ilst", "Modelo")["display"] == "iPhone 15"
+
+
+def test_finding_marks_only_its_own_item(tmp_path):
+    payload = _map(tmp_path, _sample("estrutura.gif") + b"fim do arquivo", "a.gif")
+    own = [n for n in payload["nodes"] if n["finding"]]
+    assert len(own) == 1 and own[0]["finding"] == "medium"
+    assert payload["nodes"][0]["has_finding"] is True
+
+
+_EXPLAINED = sorted(p.name for p in FIXTURES.iterdir())
+
+
+@pytest.mark.parametrize("name", _EXPLAINED)
+def test_every_field_is_explained_except_names_chosen_by_the_author(tmp_path, name):
+    payload = _map(tmp_path, (FIXTURES / name).read_bytes(), name)
+    authored = {"xml": {"xml_element", "xml_attribute"}}.get(payload["format"], set())
+    missing = {n["label"] for n in payload["nodes"] if not n["help"] and n["type"] not in authored and not n["label"].startswith("/")}
+    if payload["format"] == "json":
+        return
+    assert missing == set()

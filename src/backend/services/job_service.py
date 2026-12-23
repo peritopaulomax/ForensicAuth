@@ -275,6 +275,7 @@ class JobService:
         *,
         progress_reporter: Optional[Any] = None,
         staging_dir: Path | None = None,
+        reproducing: bool = False,
     ) -> Dict[str, Any]:
         """Run plugin only; does not persist job status or results."""
         technique_id = resolve_technique_id(job.technique)
@@ -289,7 +290,7 @@ class JobService:
         from core.job_cancel import JobCancelled, cancel_requested
 
         try:
-            result = plugin.analyze(evidence_path, parameters)
+            result = (plugin.reproduce if reproducing else plugin.analyze)(evidence_path, parameters)
         except JobCancelled:
             raise
         self.db.refresh(job)
@@ -357,9 +358,10 @@ class JobService:
             job.runtime_manifest if isinstance(job.runtime_manifest, dict) else None,
         )
 
+        derivatives: list[dict[str, Any]] | None = None
         with tempfile.TemporaryDirectory(prefix="forensicauth-repro-") as tmp:
             result_dir = Path(tmp)
-            result = self._execute_plugin_analysis(job, evidence, staging_dir=result_dir)
+            result = self._execute_plugin_analysis(job, evidence, staging_dir=result_dir, reproducing=True)
             stage_plugin_artifacts(result, result_dir)
             current_runtime = build_runtime_manifest(
                 app_version=self.settings.APP_VERSION,
@@ -378,6 +380,10 @@ class JobService:
                 parameters=job.parameters or {},
                 input_evidence_sha256=evidence.sha256 if evidence else None,
             )
+            if job.technique == "hex_inspector" and not (job.parameters or {}).get("export_kind"):
+                from services.hex_export_service import verify_derivatives
+
+                derivatives = verify_derivatives(self.db, job, evidence, result_dir)
 
         if original_receipt:
             comparison = compare_execution_receipt(
@@ -413,6 +419,11 @@ class JobService:
                 if isinstance(result, dict) and result.get("parser_version") is not None
                 else None,
             )
+
+        if derivatives is not None:
+            from services.hex_export_service import merge_verification
+
+            comparison = merge_verification(comparison, derivatives)
 
         return {
             "job_id": str(job.id),

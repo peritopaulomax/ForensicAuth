@@ -182,6 +182,9 @@ class DerivativeService:
             ".jpx2": ("imagem", "image/jpx"),
             ".json": ("documento", "application/json"),
             ".txt": ("documento", "text/plain"),
+            ".csv": ("documento", "text/csv"),
+            ".xml": ("documento", "application/xml"),
+            ".zip": ("documento", "application/zip"),
             ".html": ("documento", "text/html"),
             ".pdf": ("documento", "application/pdf"),
             ".bin": ("documento", "application/octet-stream"),
@@ -632,6 +635,14 @@ class DerivativeService:
             return parent_inputs, "vilocal_report_save", "vilocal_report"
 
         parent_inputs = [parent_ref_from_evidence(questioned, "input")]
+        if job.technique == "hex_inspector":
+            # Um job por leitura: a receita é do derivado. Nos jobs antigos, era do próprio job.
+            params = (job_result or {}).get("recipe") or job.parameters or {}
+            kind = str(params.get("export_kind") or "export")
+            reference = self._load_evidence(params.get("reference_evidence_id"))
+            if reference is not None:
+                parent_inputs.append(parent_ref_from_evidence(reference, "reference"))
+            return parent_inputs, f"hex_inspector_{kind}_save", f"hex_inspector_{kind}"
         if job.technique == "pdf_inspector":
             lower = artifact_filename.lower().replace("\\", "/")
             if "inspector_report" in lower:
@@ -833,8 +844,13 @@ class DerivativeService:
         user_id: uuid.UUID,
         label: Optional[str] = None,
         effective_parameters: Optional[Dict[str, Any]] = None,
+        recipe: Optional[Dict[str, Any]] = None,
     ) -> Evidence:
-        """Copy a completed job artifact into derivatives storage and register custody."""
+        """Copy a completed job artifact into derivatives storage and register custody.
+
+        `recipe` serve ao job que gera vários derivados de uma só leitura: `parameters`, `summary` e
+        `details` valem para este derivado, e os parâmetros do job não mudam.
+        """
         job = self.db.query(AnalysisJob).filter(AnalysisJob.id == job_id).first()
         if not job:
             raise DerivativeSaveError("Job nao encontrado")
@@ -857,7 +873,10 @@ class DerivativeService:
             job.id,
         )
         job_result = self._load_job_result_json(job.id)
-        params = merge_effective_parameters(job, job_result, override=effective_parameters)
+        if recipe is not None:
+            params = {**(job.parameters or {}), **recipe["parameters"]}
+        else:
+            params = merge_effective_parameters(job, job_result, override=effective_parameters)
         existing = self._find_existing_job_derivative(
             case_id=parent.case_id,
             job_id=job.id,
@@ -872,10 +891,13 @@ class DerivativeService:
         except (FileNotFoundError, ValueError) as exc:
             raise DerivativeSaveError(str(exc)) from exc
 
-        persist_effective_parameters(results_dir, params)
-        sync_job_parameters(job, params)
-        sync_job_runtime_receipt(job, results_dir, params)
-        job_result = _load_result_json_from_dir(results_dir)
+        if recipe is None:
+            persist_effective_parameters(results_dir, params)
+            sync_job_parameters(job, params)
+            sync_job_runtime_receipt(job, results_dir, params)
+            job_result = _load_result_json_from_dir(results_dir)
+        else:
+            job_result = {**job_result, "summary": recipe["summary"], "details": recipe["details"], "recipe": recipe["parameters"]}
         parent_inputs, derivation_step, artifact_role = self._resolve_job_parent_inputs(
             job, parent, artifact_filename, job_result=job_result
         )
@@ -1059,6 +1081,13 @@ class DerivativeService:
             }
             if job.technique == "imdlbenco":
                 outputs_metrics["method"] = provenance_technique
+        elif job.technique == "hex_inspector":
+            procedure_summary = f"Painel hexadecimal · {job_result.get('summary') or params.get('export_kind')}"
+            outputs_metrics = {
+                "export_kind": params.get("export_kind"),
+                "reader_version": params.get("reader_version"),
+                **(job_result.get("details") or {}),
+            }
         else:
             procedure_summary = procedure_summary
 

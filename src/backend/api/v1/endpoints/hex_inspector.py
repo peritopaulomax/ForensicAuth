@@ -6,6 +6,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse
@@ -57,9 +58,10 @@ from forensics.binary_map.templates.catalog import models as template_models
 from forensics.binary_map.templates.isolated import apply_template_isolated
 from forensics.binary_map.templates.ksy import KsyError, validate_ksy
 from forensics.binary_map import READER_BUNDLE_VERSION
-from forensics.binary_map.proof import proof_text, write_png
+from forensics.binary_map.export import MAX_TEMPLATE, ExportError
 from forensics.binary_map.values import inspect_at, scan_dates
 from models.case import Case
+from models.evidence import Evidence
 from models.hex_panel import HexTemplate
 from models.user import User
 from services.case_access import CaseAccessError, assert_case_not_closed, get_accessible_evidence
@@ -71,6 +73,7 @@ from services.hex_annotation_service import (
     review_finding,
     revise_annotation,
 )
+from services.hex_export_service import save_derivatives
 from services.hex_template_service import (
     approve_template,
     create_template,
@@ -128,6 +131,15 @@ class TemplateBody(BaseModel):
 
 class ReturnBody(BaseModel):
     reason: str
+
+
+class ExportBody(BaseModel):
+    kind: Literal["quadro", "bytes", "campo", "entropia", "histograma", "achados", "estrutura", "comparacao"]
+    offset: int = Field(0, ge=0)
+    length: int = Field(1, ge=1)
+    node_id: int | None = None
+    template_id: uuid.UUID | None = None
+    reference_id: uuid.UUID | None = None
 
 
 class CompareBody(BaseModel):
@@ -1002,73 +1014,55 @@ def finding_review(
     return {"id": str(row.id), "decision": row.decision}
 
 
-@router.post("/{evidence_id}/materialize")
-def materialize(
+@router.post("/{evidence_id}/export", status_code=status.HTTP_201_CREATED)
+def export_to_derivatives(
     evidence_id: uuid.UUID,
-    offset: int = 0,
-    length: int = 256,
-    template_id: uuid.UUID | None = None,
+    body: ExportBody,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    """Salva um item do painel nos derivados do caso, com registro na custódia.
+
+    O job é o da leitura do arquivo; cada derivado guarda a própria receita.
+    """
     evidence = _evidence(db, evidence_id, user)
     _case_open(db, evidence)
-    if offset < 0 or length < 1:
-        raise HTTPException(status_code=422, detail="Trecho inválido")
-    length = min(length, 4096)
-    template_name, template_version = "nenhum", "nenhum"
-    if template_id is not None:
-        row = template_or_404(db, template_id)
-        if row is None or (row.status != "approved" and row.author_id != user.id and user.role != "admin"):
-            raise HTTPException(status_code=404, detail="Template não encontrado")
-        mark = "aprovado" if row.status == "approved" else "NÃO APROVADO"
-        template_name = f"{row.name} ({mark})"
-        template_version = f"{row.version} · sha256 {row.sha256}"
-    with ByteSource(evidence.file_path) as src:
-        data = src.read(offset, length)
-    legend: list[str] = []
+    _ensure_intact(evidence)
+    recipe = {"export_kind": body.kind}
+    if body.kind in ("quadro", "bytes"):
+        recipe.update(offset=body.offset, length=body.length)
+    if body.kind == "campo":
+        recipe["node_id"] = body.node_id
+    if body.kind == "quadro" and body.template_id is not None:
+        recipe["template"] = _export_template(db, body.template_id, user)
+    if body.kind == "comparacao":
+        if body.reference_id is None:
+            raise HTTPException(status_code=422, detail="Escolha a evidência de referência")
+        reference = _evidence(db, body.reference_id, user)
+        if reference.case_id != evidence.case_id:
+            raise HTTPException(status_code=422, detail="A referência precisa ser do mesmo caso")
+        _ensure_intact(reference)
+        recipe.update(reference_evidence_id=str(reference.id), reference_sha256=reference.sha256)
+
     try:
-        conn, _meta = _require_index(evidence)
-    except HTTPException:
-        conn = None
-    if conn is not None:
-        try:
-            fields, _truncated = overlay_fields(conn, offset, offset + len(data))
-            for field in fields[:40]:
-                start = field["ranges"][0][0] if field["ranges"] else offset
-                value = f": {field['display'][:60]}" if field.get("display") else ""
-                legend.append(f"{start:08X}  {field['name']}{value}")
-        finally:
-            conn.close()
-    text = proof_text(
-        filename=evidence.original_filename,
-        sha256=evidence.sha256,
-        offset=offset,
-        data=data,
-        reader_version=READER_BUNDLE_VERSION,
-        template_name=template_name,
-        template_version=template_version,
-        truncated=offset > 0 or offset + len(data) < evidence.file_size,
-    )
-    if legend:
-        text += "\ncampos:\n" + "\n".join(legend)
-    out_dir = Path(get_settings().RESULTS_DIR) / "hex-proof" / str(evidence.id)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"quadro-{offset}-{len(data)}.txt"
-    png = out_dir / f"quadro-{offset}-{len(data)}.png"
-    out.write_text(text, encoding="utf-8")
-    write_png(png, text)
-    return {
-        "path": str(out),
-        "png": str(png),
-        "text": text,
-        "sha256": evidence.sha256,
-        "offset": offset,
-        "length": len(data),
-        "reader_version": READER_BUNDLE_VERSION,
-        "template": template_name,
-        "template_version": template_version,
-    }
+        rows, again = save_derivatives(db, evidence, recipe, user.id)
+    except (ExportError, KsyError, FileChanged) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"derivatives": [_derivative(row) for row in rows], "already_saved": again}
+
+
+def _export_template(db: Session, template_id: uuid.UUID, user: User) -> dict:
+    row = template_or_404(db, template_id)
+    if row is None or (row.status != "approved" and row.author_id != user.id and user.role != "admin"):
+        raise HTTPException(status_code=404, detail="Template não encontrado")
+    if len(row.source) > MAX_TEMPLATE:
+        raise HTTPException(status_code=422, detail="O template passa de 64 KB e não cabe no registro do quadro")
+    # O texto vai junto: rascunho pode mudar depois, e o quadro precisa poder ser refeito.
+    return {"id": str(row.id), "name": row.name, "version": row.version, "status": row.status, "sha256": row.sha256, "source": row.source}
+
+
+def _derivative(row: Evidence) -> dict:
+    return {"id": str(row.id), "original_filename": row.original_filename, "file_type": row.file_type, "file_size": row.file_size, "sha256": row.sha256}
 
 
 @template_router.get("/templates")

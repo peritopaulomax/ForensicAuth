@@ -84,8 +84,6 @@ def read_mp3(src: ByteSource, builder: MapBuilder) -> None:
             item.get("ranges") or [],
             causes=item.get("possible_causes") or [],
         )
-        for off, size in (item.get("ranges") or [])[:1]:
-            builder.flag_nodes_covering(off, min(size, 1))
     first = analyzer.frames.sample[0] if analyzer.frames.sample else None
     builder.summary = {
         "format_label": "MP3",

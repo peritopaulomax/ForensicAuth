@@ -68,6 +68,7 @@ REPRODUCIBILITY_REGISTRY: dict[str, dict[str, Any]] = {
     "pdf_structure_similarity": {"primary": "similarity_matrices.json", "profile": "strict"},
     "pdf_forensic_extract": {"mode": "directory_manifest", "profile": "strict"},
     "pdf_inspector": {"mode": "directory_manifest", "profile": "strict"},
+    "hex_inspector": {"primary": "leitura.json", "profile": "strict"},
 
     "isomedia_parser": {"primary": "isom_structure_report.json", "profile": "strict"},
     "isomedia_compare": {"primary": "similarity_matrices.json", "profile": "strict"},

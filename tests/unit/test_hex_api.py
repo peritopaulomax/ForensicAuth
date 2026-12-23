@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import uuid
 from pathlib import Path
 
@@ -204,20 +205,176 @@ def test_index_rebuild_keeps_annotations(client, db_session, sample_case, test_u
     assert marks.json()["annotations"][0]["title"] == "captura"
 
 
-def test_proof_records_hash_and_offset(client, db_session, sample_case, test_user, auth_headers):
+def _export(client, evidence, headers, **body):
+    return client.post(f"/api/v1/hex-inspector/{evidence.id}/export", headers=headers, json=body)
+
+
+def _text(db_session, derivatives, suffix):
+    from models.evidence import Evidence
+
+    item = next(d for d in derivatives if d["original_filename"].endswith(suffix))
+    return Path(db_session.get(Evidence, uuid.UUID(item["id"])).file_path).read_text(encoding="utf-8")
+
+
+def test_export_saves_derivatives_with_custody_and_exploring_does_not(client, db_session, sample_case, test_user, auth_headers):
+    from models.custody_record import CustodyRecord
+
     evidence = _upload(db_session, sample_case, test_user)
-    proof = client.post(
-        f"/api/v1/hex-inspector/{evidence.id}/materialize",
-        headers=auth_headers,
-        params={"offset": 0, "length": 16},
-    )
-    assert proof.status_code == 200
-    body = proof.json()
-    assert evidence.sha256 in body["text"]
-    assert "offset: 0" in body["text"]
-    assert body["template"] == "nenhum"
-    assert body["reader_version"]
-    assert Path(body["png"]).is_file()
+    client.post(f"/api/v1/hex-inspector/{evidence.id}/index", headers=auth_headers)
+    client.get(f"/api/v1/hex-inspector/{evidence.id}/overlay", headers=auth_headers)
+    saved = db_session.query(CustodyRecord).filter(CustodyRecord.record_type == "derivative_saved")
+    assert saved.count() == 0
+
+    response = _export(client, evidence, auth_headers, kind="quadro", offset=0, length=16)
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert [d["file_type"] for d in body["derivatives"]] == ["imagem", "documento"]
+    text = _text(db_session, body["derivatives"], ".txt")
+    assert evidence.sha256 in text and "offset: 0" in text and "template: nenhum" in text
+    assert saved.count() == 2
+    details = saved.first().details
+    assert details["parent_inputs"][0]["sha256"] == evidence.sha256
+    assert details["parameters"]["export_kind"] == "quadro" and details["parameters"]["reader_version"]
+
+    again = _export(client, evidence, auth_headers, kind="quadro", offset=0, length=16).json()
+    assert again["already_saved"] and {d["id"] for d in again["derivatives"]} == {d["id"] for d in body["derivatives"]}
+    assert saved.count() == 2
+
+
+def _hex_jobs(db_session, evidence):
+    from models.analysis_job import AnalysisJob
+
+    return db_session.query(AnalysisJob).filter(AnalysisJob.evidence_id == evidence.id, AnalysisJob.technique == "hex_inspector").all()
+
+
+def _reproduce(db_session, job):
+    from services.job_service import JobService
+
+    return JobService(db_session).reproduce_job(job.id)
+
+
+def test_one_reading_is_one_job_and_each_derivative_keeps_its_recipe(client, db_session, sample_case, test_user, auth_headers):
+    from core.preview_cleanup import remove_job_preview_by_id
+    from models.custody_record import CustodyRecord
+    from models.evidence import Evidence
+
+    evidence = _upload(db_session, sample_case, test_user)
+    other = _upload(db_session, sample_case, test_user, FIXTURE.with_name("crc.opus"))
+    assert _export(client, evidence, auth_headers, kind="bytes", offset=evidence.file_size, length=1).status_code == 422
+    assert _hex_jobs(db_session, evidence) == []
+
+    requests = [dict(kind="entropia"), dict(kind="quadro", offset=0, length=16), dict(kind="quadro", offset=32, length=8),
+                dict(kind="histograma"), dict(kind="achados"), dict(kind="estrutura"), dict(kind="campo", node_id=1),
+                dict(kind="comparacao", reference_id=str(other.id))]
+    ids = []
+    for number, request in enumerate(requests):
+        body = _export(client, evidence, auth_headers, **request)
+        assert body.status_code == 201, body.text
+        ids += [d["id"] for d in body.json()["derivatives"]]
+        (job,) = _hex_jobs(db_session, evidence)
+        if number == 0:
+            frozen = json.dumps([job.parameters, job.runtime_manifest, job.result_sha256], sort_keys=True)
+        if number == 3:  # a limpeza periódica apaga a pasta do job entre um salvamento e outro
+            assert remove_job_preview_by_id(job.id, db_session)
+    db_session.refresh(job)
+    assert json.dumps([job.parameters, job.runtime_manifest, job.result_sha256], sort_keys=True) == frozen
+    assert "export_kind" not in job.parameters
+
+    rows = [db_session.get(Evidence, uuid.UUID(i)) for i in ids]
+    assert len(set(ids)) == 11 and {r.extra_metadata["source_job_id"] for r in rows} == {str(job.id)}
+    assert [r.extra_metadata["parameters"]["offset"] for r in rows if r.extra_metadata["parameters"]["export_kind"] == "quadro"] == [0, 0, 32, 32]
+    assert rows[0].extra_metadata["artifact_role"] == "hex_inspector_entropia" and "Entropia" in rows[0].extra_metadata["procedure_summary"]
+    assert db_session.query(CustodyRecord).filter(CustodyRecord.record_type == "derivative_saved", CustodyRecord.job_id == job.id).count() == 11
+
+    report = _reproduce(db_session, job)
+    assert report["status"] == "MATCH", report
+    assert len(report["derivatives"]) == 11 and "11 de 11" in report["message"]
+
+
+def test_reproduction_catches_a_wrong_derivative_and_a_wrong_index(client, db_session, sample_case, test_user, auth_headers):
+    import sqlite3
+
+    from app.config import get_settings
+    from models.evidence import Evidence
+
+    evidence = _upload(db_session, sample_case, test_user)
+    client.post(f"/api/v1/hex-inspector/{evidence.id}/index", headers=auth_headers)
+    (index,) = (Path(get_settings().RESULTS_DIR) / "hex-index" / str(evidence.id)).rglob("*.sqlite")
+    conn = sqlite3.connect(index)
+    conn.execute("UPDATE nodes SET display = 'adulterado' WHERE id = 2")
+    conn.commit()
+    conn.close()
+    _export(client, evidence, auth_headers, kind="estrutura")
+    (job,) = _hex_jobs(db_session, evidence)
+    report = _reproduce(db_session, job)
+    assert report["status"] == "MISMATCH" and not report["artifact_match"] and report["derivatives"][0]["status"] == "MISMATCH"
+
+    clean = _upload(db_session, sample_case, test_user, FIXTURE.with_name("crc.opus"))
+    saved = _export(client, clean, auth_headers, kind="entropia").json()["derivatives"][0]
+    (job,) = _hex_jobs(db_session, clean)
+    row = db_session.get(Evidence, uuid.UUID(saved["id"]))
+    row.sha256 = "0" * 64
+    db_session.commit()
+    report = _reproduce(db_session, job)
+    assert report["status"] == "MISMATCH" and report["artifact_match"]
+
+
+def test_deleted_file_can_be_saved_again_without_a_new_job(client, db_session, sample_case, test_user, auth_headers):
+    from datetime import datetime, timezone
+
+    from models.evidence import Evidence
+
+    evidence = _upload(db_session, sample_case, test_user)
+    first = _export(client, evidence, auth_headers, kind="histograma").json()["derivatives"]
+    db_session.get(Evidence, uuid.UUID(first[0]["id"])).deleted_at = datetime.now(timezone.utc)
+    db_session.commit()
+    again = _export(client, evidence, auth_headers, kind="histograma").json()
+    assert not again["already_saved"]
+    assert again["derivatives"][0]["id"] != first[0]["id"] and again["derivatives"][1]["id"] == first[1]["id"]
+    assert len(_hex_jobs(db_session, evidence)) == 1
+
+
+def test_job_from_the_old_model_still_works(client, db_session, sample_case, test_user, auth_headers):
+    """Antes, cada salvamento era um job com `export_kind`. Ele continua reproduzível e não é salvo de novo."""
+    from forensics.binary_map import READER_BUNDLE_VERSION
+    from services.derivative_service import DerivativeService
+    from services.job_service import JobService
+
+    evidence = _upload(db_session, sample_case, test_user)
+    params = {"export_kind": "entropia", "evidence_id": str(evidence.id), "evidence_sha256": evidence.sha256, "reader_version": READER_BUNDLE_VERSION}
+    service = JobService(db_session)
+    old = service.run_job(service.submit_job(evidence.id, "hex_inspector", params, test_user.id).id)
+    assert old.status == "completed", old.error_message
+    row = DerivativeService(db_session).save_from_job(old.id, "entropia.png", test_user.id, label="Entropia")
+    assert row.extra_metadata["artifact_role"] == "hex_inspector_entropia"
+    assert _reproduce(db_session, old)["status"] == "MATCH"
+    again = _export(client, evidence, auth_headers, kind="entropia").json()
+    assert again["already_saved"] and again["derivatives"][0]["id"] == str(row.id)
+    _export(client, evidence, auth_headers, kind="achados")
+    assert len(_hex_jobs(db_session, evidence)) == 2
+
+
+def test_export_compares_only_inside_the_case_and_records_both_parents(client, db_session, sample_case, test_user, auth_headers):
+    from models.evidence import Evidence
+
+    evidence = _upload(db_session, sample_case, test_user)
+    assert _export(client, evidence, auth_headers, kind="comparacao").status_code == 422
+    other = _upload(db_session, sample_case, test_user, FIXTURE.with_name("crc.opus"))
+    body = _export(client, evidence, auth_headers, kind="comparacao", reference_id=str(other.id))
+    assert body.status_code == 201, body.text
+    row = db_session.get(Evidence, uuid.UUID(body.json()["derivatives"][0]["id"]))
+    assert row.mime_type == "text/csv"
+    assert row.extra_metadata["parent_evidence_ids"] == [str(evidence.id), str(other.id)]
+
+
+def test_export_refuses_bad_requests_and_closed_case(client, db_session, sample_case, test_user, auth_headers):
+    evidence = _upload(db_session, sample_case, test_user)
+    assert _export(client, evidence, auth_headers, kind="nada").status_code == 422
+    outside = _export(client, evidence, auth_headers, kind="bytes", offset=evidence.file_size, length=1)
+    assert outside.status_code == 422 and "fora do arquivo" in outside.json()["detail"]
+    sample_case.status = "fechado"
+    db_session.commit()
+    assert _export(client, evidence, auth_headers, kind="achados").status_code in (403, 409, 422)
 
 
 TEMPLATE_V1 = "meta:\n  id: demo\nseq:\n  - id: assinatura\n    contents: OggS\n"
@@ -258,14 +415,10 @@ def test_proof_marks_unapproved_template(client, db_session, sample_case, test_u
     template = client.post(
         "/api/v1/hex-inspector/templates", headers=auth_headers, json={"name": "ogg", "source": TEMPLATE_V1}
     ).json()
-    proof = client.post(
-        f"/api/v1/hex-inspector/{evidence.id}/materialize",
-        headers=auth_headers,
-        params={"offset": 0, "length": 32, "template_id": template["id"]},
-    ).json()
-    assert proof["template"] == "ogg (NÃO APROVADO)"
-    assert "template: ogg (NÃO APROVADO)" in proof["text"]
-    assert template["sha256"] in proof["template_version"]
+    body = _export(client, evidence, auth_headers, kind="quadro", offset=0, length=32, template_id=template["id"]).json()
+    text = _text(db_session, body["derivatives"], ".txt")
+    assert "template: ogg (NÃO APROVADO)" in text and template["sha256"] in text
+    assert "00000000  assinatura" in text
 
 
 def _as_derivative(db_session, evidence, parent):
