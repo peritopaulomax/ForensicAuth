@@ -76,6 +76,7 @@ from services.hex_template_service import (
     return_template,
     submit_template,
     template_or_404,
+    update_draft,
     visible_templates,
 )
 
@@ -955,20 +956,55 @@ def finding_review(
 
 
 @router.post("/{evidence_id}/materialize")
-def materialize(evidence_id: uuid.UUID, offset: int = 0, length: int = 256, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def materialize(
+    evidence_id: uuid.UUID,
+    offset: int = 0,
+    length: int = 256,
+    template_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     evidence = _evidence(db, evidence_id, user)
     _case_open(db, evidence)
+    if offset < 0 or length < 1:
+        raise HTTPException(status_code=422, detail="Trecho inválido")
     length = min(length, 4096)
+    template_name, template_version = "nenhum", "nenhum"
+    if template_id is not None:
+        row = template_or_404(db, template_id)
+        if row is None or (row.status != "approved" and row.author_id != user.id and user.role != "admin"):
+            raise HTTPException(status_code=404, detail="Template não encontrado")
+        mark = "aprovado" if row.status == "approved" else "NÃO APROVADO"
+        template_name = f"{row.name} ({mark})"
+        template_version = f"{row.version} · sha256 {row.sha256}"
     with ByteSource(evidence.file_path) as src:
         data = src.read(offset, length)
+    legend: list[str] = []
+    try:
+        conn, _meta = _require_index(evidence)
+    except HTTPException:
+        conn = None
+    if conn is not None:
+        try:
+            fields, _truncated = overlay_fields(conn, offset, offset + len(data))
+            for field in fields[:40]:
+                start = field["ranges"][0][0] if field["ranges"] else offset
+                value = f": {field['display'][:60]}" if field.get("display") else ""
+                legend.append(f"{start:08X}  {field['name']}{value}")
+        finally:
+            conn.close()
     text = proof_text(
         filename=evidence.original_filename,
         sha256=evidence.sha256,
         offset=offset,
         data=data,
         reader_version=READER_BUNDLE_VERSION,
+        template_name=template_name,
+        template_version=template_version,
         truncated=offset > 0 or offset + len(data) < evidence.file_size,
     )
+    if legend:
+        text += "\ncampos:\n" + "\n".join(legend)
     out_dir = Path(get_settings().RESULTS_DIR) / "hex-proof" / str(evidence.id)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"quadro-{offset}-{len(data)}.txt"
@@ -983,15 +1019,19 @@ def materialize(evidence_id: uuid.UUID, offset: int = 0, length: int = 256, db: 
         "offset": offset,
         "length": len(data),
         "reader_version": READER_BUNDLE_VERSION,
-        "template": "nenhum",
-        "template_version": "nenhum",
+        "template": template_name,
+        "template_version": template_version,
     }
 
 
 @template_router.get("/templates")
 def templates(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     rows = visible_templates(db, user)
-    return {"templates": [_tpl(row) for row in rows]}
+    authors = {
+        row.id: row.username
+        for row in db.query(User).filter(User.id.in_({r.author_id for r in rows})).all()
+    } if rows else {}
+    return {"templates": [_tpl(row, authors.get(row.author_id)) for row in rows]}
 
 
 @template_router.post("/templates")
@@ -1000,7 +1040,7 @@ def add_template(body: TemplateBody, db: Session = Depends(get_db), user: User =
         row = create_template(db, user, body.name, body.source, body.license)
     except KsyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return _tpl(row)
+    return _tpl(row, user.username)
 
 
 @template_router.post("/templates/{template_id}/validate")
@@ -1019,7 +1059,7 @@ def validate_template(template_id: uuid.UUID, db: Session = Depends(get_db), use
 def submit(template_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     row = _owned_template(db, template_id, user)
     try:
-        return _tpl(submit_template(db, row, user))
+        return _tpl(submit_template(db, row, user), user.username)
     except (PermissionError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1050,11 +1090,25 @@ def reject(template_id: uuid.UUID, body: ReturnBody, db: Session = Depends(get_d
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@template_router.post("/templates/{template_id}/versions")
-def version(template_id: uuid.UUID, body: TemplateBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+@template_router.put("/templates/{template_id}")
+def edit_template(template_id: uuid.UUID, body: TemplateBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     row = _owned_template(db, template_id, user)
     try:
-        return _tpl(new_version(db, row, user, body.source))
+        return _tpl(update_draft(db, row, user, body.name, body.source), user.username)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        # KsyError também é ValueError: texto inválido ou aprovado que não muda.
+        raise HTTPException(status_code=409 if row.status == "approved" else 422, detail=str(exc)) from exc
+
+
+@template_router.post("/templates/{template_id}/versions")
+def version(template_id: uuid.UUID, body: TemplateBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    row = template_or_404(db, template_id)
+    if row is None or (row.author_id != user.id and user.role != "admin" and row.status != "approved"):
+        raise HTTPException(status_code=404, detail="Template não encontrado")
+    try:
+        return _tpl(new_version(db, row, user, body.source, body.name), user.username)
     except (KsyError, PermissionError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1104,14 +1158,18 @@ def _ann(row) -> dict:
     }
 
 
-def _tpl(row: HexTemplate) -> dict:
+def _tpl(row: HexTemplate, author: str | None = None) -> dict:
     return {
         "id": str(row.id),
         "name": row.name,
         "version": row.version,
         "sha256": row.sha256,
         "status": row.status,
+        "source": row.source,
+        "license": row.license,
+        "previous_id": str(row.previous_id) if row.previous_id else None,
         "author_id": str(row.author_id),
+        "author": author,
         "reviewed_by": str(row.reviewed_by) if row.reviewed_by else None,
         "reviewed_at": row.reviewed_at.isoformat() if row.reviewed_at else None,
         "review_note": row.review_note,

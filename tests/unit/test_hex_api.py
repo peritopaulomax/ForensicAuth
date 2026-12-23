@@ -218,3 +218,51 @@ def test_proof_records_hash_and_offset(client, db_session, sample_case, test_use
     assert body["template"] == "nenhum"
     assert body["reader_version"]
     assert Path(body["png"]).is_file()
+
+
+TEMPLATE_V1 = "meta:\n  id: demo\nseq:\n  - id: assinatura\n    contents: OggS\n"
+TEMPLATE_V2 = TEMPLATE_V1 + "  - id: versao\n    type: u1\n"
+
+
+def test_draft_edits_in_place_and_approved_needs_new_version(client, auth_headers, admin_auth_headers):
+    base = "/api/v1/hex-inspector/templates"
+    created = client.post(base, headers=auth_headers, json={"name": "ogg", "source": TEMPLATE_V1}).json()
+    edited = client.put(f"{base}/{created['id']}", headers=auth_headers, json={"name": "ogg cabeçalho", "source": TEMPLATE_V2})
+    assert edited.status_code == 200
+    assert edited.json()["id"] == created["id"] and edited.json()["source"] == TEMPLATE_V2
+    assert edited.json()["name"] == "ogg cabeçalho" and edited.json()["version"] == 1
+    bad = client.put(f"{base}/{created['id']}", headers=auth_headers, json={"name": "x", "source": "meta:\n  id: x\n  -fa-repeat: 0\n"})
+    assert bad.status_code == 422 and "linha 3" in bad.json()["detail"]
+
+    client.post(f"{base}/{created['id']}/submit", headers=auth_headers)
+    resubmitted_edit = client.put(f"{base}/{created['id']}", headers=auth_headers, json={"name": "ogg cabeçalho", "source": TEMPLATE_V2})
+    assert resubmitted_edit.json()["status"] == "draft"
+    client.post(f"{base}/{created['id']}/submit", headers=auth_headers)
+    returned = client.post(f"{base}/{created['id']}/return", headers=admin_auth_headers, json={"reason": " "})
+    assert returned.status_code == 422
+    client.post(f"{base}/{created['id']}/approve", headers=admin_auth_headers)
+
+    frozen = client.put(f"{base}/{created['id']}", headers=auth_headers, json={"name": "x", "source": TEMPLATE_V1})
+    assert frozen.status_code == 409
+    version = client.post(f"{base}/{created['id']}/versions", headers=auth_headers, json={"name": "ogg cabeçalho", "source": TEMPLATE_V1})
+    assert version.status_code == 200
+    assert version.json()["status"] == "draft" and version.json()["version"] == 2
+    assert version.json()["previous_id"] == created["id"]
+
+    listed = {item["id"]: item for item in client.get(base, headers=auth_headers).json()["templates"]}
+    assert listed[created["id"]]["status"] == "approved" and listed[created["id"]]["author"]
+
+
+def test_proof_marks_unapproved_template(client, db_session, sample_case, test_user, auth_headers):
+    evidence = _upload(db_session, sample_case, test_user)
+    template = client.post(
+        "/api/v1/hex-inspector/templates", headers=auth_headers, json={"name": "ogg", "source": TEMPLATE_V1}
+    ).json()
+    proof = client.post(
+        f"/api/v1/hex-inspector/{evidence.id}/materialize",
+        headers=auth_headers,
+        params={"offset": 0, "length": 32, "template_id": template["id"]},
+    ).json()
+    assert proof["template"] == "ogg (NÃO APROVADO)"
+    assert "template: ogg (NÃO APROVADO)" in proof["text"]
+    assert template["sha256"] in proof["template_version"]

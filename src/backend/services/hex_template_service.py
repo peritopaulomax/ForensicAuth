@@ -82,12 +82,29 @@ def return_template(db: Session, row: HexTemplate, user: User, reason: str) -> H
     return row
 
 
-def new_version(db: Session, row: HexTemplate, user: User, source: str) -> HexTemplate:
+def update_draft(db: Session, row: HexTemplate, user: User, name: str, source: str) -> HexTemplate:
+    """Rascunho, devolvido ou enviado muda no lugar e volta a rascunho. Aprovado não muda."""
     if row.author_id != user.id:
+        raise PermissionError("só o autor altera")
+    if row.status == "approved":
+        raise ValueError("template aprovado não muda; crie uma versão nova")
+    validate_ksy(source)
+    row.name = name.strip() or row.name
+    row.source = source
+    row.sha256 = _sha(source)
+    row.status = "draft"
+    row.submitted_at = None
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def new_version(db: Session, row: HexTemplate, user: User, source: str, name: str | None = None) -> HexTemplate:
+    if row.author_id != user.id and not (row.status == "approved"):
         raise PermissionError("só o autor altera")
     validate_ksy(source)
     created = HexTemplate(
-        name=row.name,
+        name=(name or "").strip() or row.name,
         version=row.version + 1,
         source=source,
         sha256=_sha(source),
