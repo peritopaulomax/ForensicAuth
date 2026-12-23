@@ -2,7 +2,7 @@
 
 - **Branch:** `spec-16-correcao-parsers-conteineres`
 - **Base:** `e8b175c`
-- **HEAD desta entrega:** `3c5f202`
+- **Commit da correção de memória:** `3c5f202`
 - **Data:** 22/12/2026
 - **Merge e deploy:** não feitos
 - **Spec 17:** não implementada
@@ -28,6 +28,7 @@ Esta nota registra o que foi executado e o que ficou de fora. Não declara a spe
 | `495559d` | Cabeçalho ISOBMFF inválido vira bytes não reconhecidos |
 | `007b84b` | Nota de entrega |
 | `3c5f202` | Memória do MP3: contagens agregadas, sem um objeto por quadro |
+| `c20cf70` | Primeiro registro do commit de memória nesta nota |
 
 ## Estado por ID
 
