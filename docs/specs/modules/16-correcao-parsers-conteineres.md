@@ -5,7 +5,7 @@
 - **Base analisada:** commit `e8b175c` (17/12/2026)
 - **Audiência:** desenvolvedores, agentes de código, revisores forenses
 - **Relacionados:** `07-module-audio.md`, `08-module-video.md`, `06-module-image.md`
-- **Fora de escopo desta spec:** painel hexadecimal (spec 17, ainda não gravada). Esta correção não depende da spec 17.
+- **Fora de escopo desta spec:** painel hexadecimal (spec 17, `17-painel-hexadecimal-forense.md`). Esta correção não depende da spec 17.
 - **Regra de ouro:** nenhum parser pode concluir "sem inconsistência" sobre bytes que não leu.
 
 ---

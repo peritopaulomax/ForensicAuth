@@ -85,6 +85,6 @@ Colaboracao de leitura/edicao entre peritos ocorre via **compartilhamento de cas
 | RNF-03 | Concorrencia | Suportar multiplos usuarios simultaneos, com fila de jobs para GPU. |
 | RNF-04 | Auditabilidade | Toda acao relevante deve ser logada com usuario, timestamp e dados pertinentes. |
 | RNF-05 | Reprodutibilidade | Qualquer processamento deve ser reproduzivel com os mesmos parametros e produzir o mesmo hash de resultado. |
-| RNF-06 | Performance | Upload de arquivos ate 500MB. Jobs simples (parsing) < 30s. Jobs complexos (PRNU, Deepfake) podem demorar minutos. |
+| RNF-06 | Performance | Upload de arquivos ate 5 GB, configuravel. Jobs simples (parsing) < 30s em arquivo pequeno. Jobs complexos (PRNU, Deepfake) e varredura de arquivo grande podem demorar minutos. |
 | RNF-07 | Seguranca | Senhas hasheadas (bcrypt). Tokens JWT com expiracao. SQL injection protegido via ORM. |
 | RNF-08 | Disponibilidade | Deve rodar 24/7 no servidor corporativo da instituição. |

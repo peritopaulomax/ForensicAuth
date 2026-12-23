@@ -2,6 +2,14 @@
 
 Plataforma forense digital (local) para análise de imagem, áudio, vídeo e PDF, com cadeia de custódia, jobs assíncronos (CPU/GPU), artefatos por técnica e transferência VCP.
 
+## Licença
+
+O código deste projeto é distribuído sob a **GNU Affero General Public License v3.0**. O texto oficial está em [`LICENSE`](LICENSE).
+
+`vendor/` e `models/` conservam a licença original de cada projeto. A lista, com restrições conhecidas e lacunas do diretório local, está em [`THIRD_PARTY.md`](THIRD_PARTY.md).
+
+Nada disso autoriza publicação do repositório sem decisão explícita do responsável.
+
 ## Introdução
 
 Manual pedagógico completo: **[docs/README.md](docs/README.md)**  

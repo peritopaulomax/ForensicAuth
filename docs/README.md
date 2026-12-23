@@ -3,6 +3,7 @@
 Manual pedagógico do sistema. Público: quem vai contribuir código ou operar a stack.
 
 > Specs SDD (`docs/specs/`) descrevem contrato.
+> Licença do projeto: [`LICENSE`](../LICENSE) (AGPL-3.0). Terceiros: [`THIRD_PARTY.md`](../THIRD_PARTY.md).
 
 ## Ordem de leitura sugerida
 
