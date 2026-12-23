@@ -88,3 +88,21 @@ def test_all_pairs_uses_pdf_refs(sample_pdf, tmp_path):
     m = __import__("json").loads((tmp_path / "pairs" / "similarity_matrices.json").read_text(encoding="utf-8"))
     assert m["metrics"]["jaccard"]["row_short_labels"] == ["PDF 1", "PDF 2"]
     assert m["metrics"]["jaccard"]["row_legend"][1]["ref"] == "PDF 2"
+
+
+def test_exam_labels_stay_on_axes(sample_pdf, tmp_path):
+    run_similarity_analysis(
+        mode="with_reference",
+        reference_paths=[sample_pdf],
+        reference_labels=["R1"],
+        questioned_paths=[sample_pdf],
+        questioned_labels=["Q1"],
+        out_dir=tmp_path / "exam",
+        reference_filenames=["padrao-longo.pdf"],
+        questioned_filenames=["autos-longo.pdf"],
+    )
+    m = __import__("json").loads((tmp_path / "exam" / "similarity_matrices.json").read_text(encoding="utf-8"))
+    assert m["metrics"]["jaccard"]["row_short_labels"] == ["Q1"]
+    assert m["metrics"]["jaccard"]["col_short_labels"] == ["R1"]
+    assert m["metrics"]["jaccard"]["row_legend"][0]["filename"] == "autos-longo.pdf"
+    assert m["metrics"]["jaccard"]["col_legend"][0]["filename"] == "padrao-longo.pdf"

@@ -88,15 +88,26 @@ def preview(technique: str, job: Any, result_dir: Path, body: dict[str, Any]) ->
     return handler(job, result_dir, body)
 
 
-def _load_spectrogram_display_npz(result_dir: Path) -> dict[str, Any]:
-    import numpy as np
-
+def spectrogram_npz_path(result_dir: Path) -> Path:
     npz_path = result_dir / "spectrogram_full.npz"
     if not npz_path.exists():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="spectrogram_full.npz nao encontrado",
         )
+    return npz_path
+
+
+def load_spectrogram_display_bin(result_dir: Path) -> bytes:
+    from forensics.audio.spectrogram_bin import pack_spectrogram_display_from_npz
+
+    return pack_spectrogram_display_from_npz(spectrogram_npz_path(result_dir))
+
+
+def _load_spectrogram_display_npz(result_dir: Path) -> dict[str, Any]:
+    import numpy as np
+
+    npz_path = spectrogram_npz_path(result_dir)
     with np.load(npz_path, allow_pickle=False) as archive:
         times = archive["times_display"]
         freqs = archive["frequencies_display"]

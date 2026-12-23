@@ -20,6 +20,8 @@ from services.forensic_integrity_service import ForensicIntegrityService
 
 _RECORD_TYPE_PT: dict[str, str] = {
     "evidence_upload": "Evidencia recebida",
+    "evidence_label_changed": "Rotulo da evidencia alterado",
+    "evidence_group_label_changed": "Rotulo de grupo alterado",
     "evidence_deleted": "Evidencia removida",
     "derivative_saved": "Derivado forense gerado",
     "case_shared": "Caso compartilhado",
@@ -198,9 +200,26 @@ class CustodyNarrativeReportService:
             bullets.extend(
                 [
                     f"Identificador: {rec.evidence_id or details.get('evidence_id', '—')}",
+                    f"Rotulo da evidencia: {details.get('evidence_label') or '—'}",
                     f"Tipo: {details.get('file_type') or (ev.file_type if ev else '—')}",
                     f"Tamanho: {_fmt_size(details.get('file_size') or (ev.file_size if ev else None))}",
                     f"SHA-256: {details.get('sha256') or rec.sha256_input or '—'}",
+                ]
+            )
+
+        elif rec.record_type == "evidence_label_changed":
+            fname = details.get("original_filename") or (ev.original_filename if ev else "arquivo")
+            old_label = details.get("old_evidence_label") or "sem rotulo"
+            new_label = details.get("new_evidence_label") or "—"
+            paragraphs.append(
+                f"{actor} alterou o rotulo da evidencia «{fname}» de {old_label} para {new_label}."
+            )
+            bullets.extend(
+                [
+                    f"Arquivo original: {fname}",
+                    f"Rotulo anterior: {old_label}",
+                    f"Rotulo novo: {new_label}",
+                    f"SHA-256: {rec.sha256_input or (ev.sha256 if ev else '—')}",
                 ]
             )
 

@@ -108,6 +108,8 @@ class JpegStructureComparePlugin(ForensicPlugin):
             r_paths = list(parameters.get("reference_paths") or [])
             r_labels = list(parameters.get("reference_labels") or [])
             r_ids = [str(e) for e in (parameters.get("reference_evidence_ids") or [])]
+            q_filenames = list(parameters.get("questioned_filenames") or [])
+            r_filenames = list(parameters.get("reference_filenames") or [])
             if len(r_labels) < len(r_paths):
                 r_labels.extend(Path(p).name for p in r_paths[len(r_labels) :])
 
@@ -119,6 +121,8 @@ class JpegStructureComparePlugin(ForensicPlugin):
                 reference_paths=r_paths,
                 reference_labels=r_labels,
                 reference_ids=r_ids,
+                questioned_filenames=q_filenames,
+                reference_filenames=r_filenames,
             )
             if not payload.get("success"):
                 return {
@@ -209,6 +213,7 @@ class JpegStructureComparePlugin(ForensicPlugin):
 
         paths = list(parameters.get("evidence_paths") or [])
         labels = list(parameters.get("evidence_labels") or [])
+        filenames = list(parameters.get("evidence_filenames") or [])
         ev_ids = [str(e) for e in (parameters.get("evidence_ids") or [])]
         ref_idx = int(parameters.get("reference_index", 0))
 
@@ -221,6 +226,7 @@ class JpegStructureComparePlugin(ForensicPlugin):
             labels,
             ev_ids,
             reference_index=ref_idx,
+            filenames=filenames,
         )
 
         if not payload.get("success"):

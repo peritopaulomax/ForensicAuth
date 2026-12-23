@@ -32,6 +32,7 @@ def _require_case_mutable(db: Session, case_id: uuid.UUID, user: User) -> Case:
 from services.derivative_service import DerivativeAlreadySaved, DerivativeSaveError, DerivativeService
 from services.evidence_dependents import EvidenceDependentsResolver
 from services.evidence_classification import (
+    evidence_item_label,
     group_global_references,
     group_references,
     is_case_evidence,
@@ -58,6 +59,7 @@ class EvidenceResponse(BaseModel):
     uploaded_by: str
     created_at: str
     group_label: str = "Sem rotulo"
+    evidence_label: str = ""
 
     class Config:
         from_attributes = True
@@ -70,6 +72,10 @@ class UpdateGroupLabelRequest(BaseModel):
 class BulkUpdateGroupLabelRequest(BaseModel):
     evidence_ids: List[uuid.UUID] = Field(..., min_length=1)
     group_label: str = Field(..., min_length=1, max_length=120)
+
+
+class UpdateEvidenceLabelRequest(BaseModel):
+    evidence_label: str = Field(..., min_length=1, max_length=64)
 
 
 class DeletionPreviewRequest(BaseModel):
@@ -260,6 +266,7 @@ def _to_evidence_response(evidence) -> EvidenceResponse:
         uploaded_by=str(evidence.uploaded_by),
         created_at=evidence.created_at.isoformat() if evidence.created_at else "",
         group_label=_ui_group_label(evidence),
+        evidence_label=evidence_item_label(evidence),
     )
 
 
@@ -268,6 +275,7 @@ def upload_evidence(
     case_id: uuid.UUID = Form(..., description="UUID do caso"),
     group_label: str = Form(..., min_length=1, max_length=120, description="Rotulo do grupo de questionados"),
     file: UploadFile = File(..., description="Arquivo de evidencia"),
+    evidence_label: str | None = Form(default=None, max_length=64, description="Rotulo curto da evidencia (Q1, PDF1)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -288,6 +296,7 @@ def upload_evidence(
             file_obj=file.file,
             uploaded_by=current_user.id,
             extra_metadata={"questioned_group_label": rotulo},
+            evidence_label=evidence_label,
         )
     except EvidenceUploadError as e:
         raise HTTPException(
@@ -303,6 +312,7 @@ def upload_prnu_reference(
     case_id: uuid.UUID = Form(..., description="UUID do caso"),
     group_label: str = Form(..., min_length=1, max_length=120, description="Rotulo do grupo (ex.: D70)"),
     file: UploadFile = File(..., description="Imagem de referencia PRNU"),
+    evidence_label: str | None = Form(default=None, max_length=64, description="Rotulo curto da evidencia (R1)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -330,6 +340,7 @@ def upload_prnu_reference(
                 "for_technique": "prnu",
                 "role": "fingerprint_source",
             },
+            evidence_label=evidence_label,
         )
     except EvidenceUploadError as e:
         raise HTTPException(
@@ -349,6 +360,7 @@ def upload_pdf_structure_reference(
     case_id: uuid.UUID = Form(..., description="UUID do caso"),
     group_label: str = Form(..., min_length=1, max_length=120, description="Rotulo do grupo"),
     file: UploadFile = File(..., description="PDF de referencia estrutural"),
+    evidence_label: str | None = Form(default=None, max_length=64, description="Rotulo curto da evidencia (R1)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -380,6 +392,7 @@ def upload_pdf_structure_reference(
                 "for_technique": "pdf_structure_similarity",
                 "role": "structure_reference",
             },
+            evidence_label=evidence_label,
         )
     except EvidenceUploadError as e:
         raise HTTPException(
@@ -398,6 +411,7 @@ def upload_isom_structure_reference(
     case_id: uuid.UUID = Form(..., description="UUID do caso"),
     group_label: str = Form(..., min_length=1, max_length=120, description="Rotulo do grupo"),
     file: UploadFile = File(..., description="Video de referencia estrutural ISO BMFF"),
+    evidence_label: str | None = Form(default=None, max_length=64, description="Rotulo curto da evidencia (R1)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -431,6 +445,7 @@ def upload_isom_structure_reference(
                 "for_technique": "isomedia_compare",
                 "role": "structure_reference",
             },
+            evidence_label=evidence_label,
         )
     except EvidenceUploadError as e:
         raise HTTPException(
@@ -449,6 +464,7 @@ def upload_jpeg_structure_reference(
     case_id: uuid.UUID = Form(..., description="UUID do caso"),
     group_label: str = Form(..., min_length=1, max_length=120, description="Rotulo do grupo"),
     file: UploadFile = File(..., description="Imagem JPEG de referencia estrutural"),
+    evidence_label: str | None = Form(default=None, max_length=64, description="Rotulo curto da evidencia (R1)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -482,6 +498,7 @@ def upload_jpeg_structure_reference(
                 "for_technique": "jpeg_structure_compare",
                 "role": "structure_reference",
             },
+            evidence_label=evidence_label,
         )
     except EvidenceUploadError as e:
         raise HTTPException(
@@ -497,6 +514,7 @@ def upload_reference(
     file: UploadFile = File(..., description="Arquivo de referencia (JPEG)"),
     group_label: str = Form(default="Padrao", max_length=120, description="Rotulo do grupo"),
     db: Session = Depends(get_db),
+    evidence_label: str | None = Form(default=None, max_length=64, description="Rotulo curto da evidencia (R1)"),
     current_user: User = Depends(get_current_user),
 ):
     """Upload a reference image for DCT quantization analysis.
@@ -521,6 +539,7 @@ def upload_reference(
                 "reference": True,
                 "for_technique": "dct_quantization",
             },
+            evidence_label=evidence_label,
         )
     except EvidenceUploadError as e:
         raise HTTPException(
@@ -528,20 +547,7 @@ def upload_reference(
             detail=str(e),
         )
 
-    return EvidenceResponse(
-        id=str(evidence.id),
-        case_id=str(evidence.case_id),
-        filename=evidence.filename,
-        original_filename=evidence.original_filename,
-        file_size=evidence.file_size,
-        file_type=evidence.file_type,
-        mime_type=evidence.mime_type,
-        sha256=evidence.sha256,
-        extra_metadata=evidence.extra_metadata or {},
-        uploaded_by=str(evidence.uploaded_by),
-        created_at=evidence.created_at.isoformat() if evidence.created_at else "",
-    )
-
+    return _to_evidence_response(evidence)
 
 @router.post("/evidences/global-reference-upload", status_code=status.HTTP_201_CREATED, response_model=EvidenceResponse)
 def upload_global_reference(
@@ -549,6 +555,7 @@ def upload_global_reference(
     file: UploadFile = File(..., description="Arquivo de referencia"),
     group_label: str = Form(..., min_length=1, max_length=120, description="Rotulo do grupo de referencias"),
     reference_type: str = Form(..., pattern="^(imagem|video|audio|pdf)$", description="Tipo da referencia"),
+    evidence_label: str | None = Form(default=None, max_length=64, description="Rotulo curto da evidencia (R1)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -595,6 +602,7 @@ def upload_global_reference(
                 "reference_type": ref_type,
                 "reference_group_label": rotulo,
             },
+            evidence_label=evidence_label,
         )
     except EvidenceUploadError as e:
         raise HTTPException(
@@ -780,6 +788,56 @@ def bulk_update_evidence_group_label(
     return [_to_evidence_response(e) for e in updated]
 
 
+@router.patch("/evidences/{evidence_id}/evidence-label", response_model=EvidenceResponse)
+def update_evidence_item_label(
+    evidence_id: uuid.UUID,
+    body: UpdateEvidenceLabelRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update the short exam label of a questioned evidence or reference."""
+    evidence = get_accessible_evidence(db, evidence_id, current_user)
+    _require_case_mutable(db, evidence.case_id, current_user)
+    service = EvidenceService(db)
+    try:
+        updated = service.update_evidence_label(
+            evidence_id=evidence_id,
+            evidence_label=body.evidence_label,
+            user_id=current_user.id,
+        )
+    except EvidenceUploadError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(e),
+        )
+    return _to_evidence_response(updated)
+
+
+@router.post(
+    "/cases/{case_id}/evidences/assign-evidence-labels",
+    response_model=List[EvidenceResponse],
+)
+def assign_missing_evidence_labels(
+    case_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Assign Qn/Rn to questioned items and references that still have no short label."""
+    _require_case_mutable(db, case_id, current_user)
+    service = EvidenceService(db)
+    try:
+        updated = service.assign_missing_evidence_labels(
+            case_id=case_id,
+            user_id=current_user.id,
+        )
+    except EvidenceUploadError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(e),
+        )
+    return [_to_evidence_response(e) for e in updated]
+
+
 @router.get("/evidences/{evidence_id}/thumbnail")
 def get_evidence_thumbnail(
     evidence_id: uuid.UUID,
@@ -933,20 +991,7 @@ def get_evidence(
     """Retrieve evidence metadata by ID."""
     evidence = get_accessible_evidence(db, evidence_id, current_user)
 
-    return EvidenceResponse(
-        id=str(evidence.id),
-        case_id=str(evidence.case_id),
-        filename=evidence.filename,
-        original_filename=evidence.original_filename,
-        file_size=evidence.file_size,
-        file_type=evidence.file_type,
-        mime_type=evidence.mime_type,
-        sha256=evidence.sha256,
-        extra_metadata=evidence.extra_metadata or {},
-        uploaded_by=str(evidence.uploaded_by),
-        created_at=evidence.created_at.isoformat() if evidence.created_at else "",
-    )
-
+    return _to_evidence_response(evidence)
 
 @router.get("/cases/{case_id}/evidences", response_model=List[EvidenceResponse])
 def list_case_evidences(

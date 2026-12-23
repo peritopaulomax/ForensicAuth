@@ -15,7 +15,15 @@ from models.evidence import Evidence
 from services.case_access import assert_case_not_closed
 from services.custody_service import CustodyService
 from services.audio_evidence_metadata import AUDIO_TECHNICAL_KEY, probe_audio_for_upload
-from services.evidence_classification import is_derived, is_reference, reference_technique
+from services.evidence_classification import (
+    EVIDENCE_LABEL_MAX_LEN,
+    evidence_item_label,
+    evidence_label_prefix,
+    evidence_label_prefix_from_metadata,
+    is_derived,
+    is_reference,
+    reference_technique,
+)
 
 # Supported MIME type → evidence_type mapping
 MIME_TYPE_MAP = {
@@ -111,6 +119,64 @@ class EvidenceService:
             f"Arquivo identico ja consta neste caso como {role}: {existing.original_filename}."
         )
 
+    def _lock_case_row(self, case_id: uuid.UUID) -> Case | None:
+        return (
+            self.db.query(Case)
+            .filter(Case.id == case_id)
+            .with_for_update()
+            .first()
+        )
+
+    @staticmethod
+    def _normalize_evidence_label(label: str | None) -> str:
+        return (label or "").strip()
+
+    def _used_evidence_labels(
+        self,
+        case_id: uuid.UUID,
+        exclude_id: uuid.UUID | None = None,
+    ) -> set[str]:
+        rows = self.db.query(Evidence).filter(Evidence.case_id == case_id).all()
+        used: set[str] = set()
+        for ev in rows:
+            if exclude_id is not None and ev.id == exclude_id:
+                continue
+            current = evidence_item_label(ev)
+            if current:
+                used.add(current.casefold())
+        return used
+
+    def _next_evidence_label(self, case_id: uuid.UUID, prefix: str) -> str:
+        used = self._used_evidence_labels(case_id)
+        index = 1
+        while True:
+            candidate = f"{prefix}{index}"
+            if candidate.casefold() not in used:
+                return candidate
+            index += 1
+
+    def _resolve_upload_evidence_label(
+        self,
+        case_id: uuid.UUID,
+        extra_metadata: Dict[str, Any],
+        requested: str | None,
+    ) -> str:
+        explicit = self._normalize_evidence_label(requested) or self._normalize_evidence_label(
+            extra_metadata.get("evidence_label") if extra_metadata else None
+        )
+        if explicit:
+            if len(explicit) > EVIDENCE_LABEL_MAX_LEN:
+                raise EvidenceUploadError(
+                    f"Rotulo da evidencia excede {EVIDENCE_LABEL_MAX_LEN} caracteres"
+                )
+            if explicit.casefold() in self._used_evidence_labels(case_id):
+                raise EvidenceUploadError(
+                    f"Rotulo da evidencia ja usado neste caso: {explicit}"
+                )
+            return explicit
+        prefix = evidence_label_prefix_from_metadata(extra_metadata)
+        return self._next_evidence_label(case_id, prefix)
+
     def upload_evidence(
         self,
         case_id: uuid.UUID,
@@ -119,6 +185,7 @@ class EvidenceService:
         file_obj: BinaryIO,
         uploaded_by: uuid.UUID,
         extra_metadata: Dict[str, Any] | None = None,
+        evidence_label: str | None = None,
     ) -> Evidence:
         """Upload a new evidence file.
 
@@ -135,6 +202,8 @@ class EvidenceService:
         case = self.db.query(Case).filter(Case.id == case_id).first()
         if case:
             assert_case_not_closed(case)
+
+        self._lock_case_row(case_id)
 
         file_obj.seek(0, 2)  # Seek to end
         file_size = file_obj.tell()
@@ -153,6 +222,12 @@ class EvidenceService:
 
         self._raise_if_active_duplicate(case_id, sha256)
 
+        upload_metadata = dict(extra_metadata or {})
+        assigned_label = self._resolve_upload_evidence_label(
+            case_id, upload_metadata, evidence_label
+        )
+        upload_metadata["evidence_label"] = assigned_label
+
         evidence_id = uuid.uuid4()
         ext = Path(filename).suffix
         stored_filename = f"{evidence_id}{ext}"
@@ -163,7 +238,6 @@ class EvidenceService:
         with open(file_path, "wb") as dest:
             shutil.copyfileobj(file_obj, dest)
 
-        upload_metadata = dict(extra_metadata or {})
         if file_type == "audio":
             try:
                 audio_technical = probe_audio_for_upload(str(file_path))
@@ -488,3 +562,132 @@ class EvidenceService:
         raise EvidenceUploadError(
             "Rotulo so se aplica a questionados do caso ou referencias globais"
         )
+
+    def update_evidence_label(
+        self,
+        evidence_id: uuid.UUID,
+        evidence_label: str,
+        user_id: uuid.UUID,
+    ) -> Evidence:
+        """Update the short exam label of a questioned item or reference."""
+        rotulo = self._normalize_evidence_label(evidence_label)
+        if not rotulo:
+            raise EvidenceUploadError("Informe o rotulo da evidencia")
+        if len(rotulo) > EVIDENCE_LABEL_MAX_LEN:
+            raise EvidenceUploadError(
+                f"Rotulo da evidencia excede {EVIDENCE_LABEL_MAX_LEN} caracteres"
+            )
+
+        evidence = (
+            self.db.query(Evidence)
+            .filter(Evidence.id == evidence_id, Evidence.deleted_at.is_(None))
+            .first()
+        )
+        if not evidence:
+            raise EvidenceUploadError("Evidencia nao encontrada")
+        if is_derived(evidence):
+            raise EvidenceUploadError(
+                "Rotulo da evidencia so se aplica a questionados e referencias"
+            )
+
+        case = self.db.query(Case).filter(Case.id == evidence.case_id).first()
+        if case:
+            assert_case_not_closed(case)
+        self._lock_case_row(evidence.case_id)
+
+        old_label = evidence_item_label(evidence)
+        if old_label == rotulo:
+            return evidence
+        if rotulo.casefold() in self._used_evidence_labels(
+            evidence.case_id, exclude_id=evidence.id
+        ):
+            raise EvidenceUploadError(
+                f"Rotulo da evidencia ja usado neste caso: {rotulo}"
+            )
+
+        meta = dict(evidence.extra_metadata or {})
+        meta["evidence_label"] = rotulo
+        evidence.extra_metadata = meta
+        from sqlalchemy.orm.attributes import flag_modified
+
+        flag_modified(evidence, "extra_metadata")
+        self.db.flush()
+
+        custody = CustodyService(self.db)
+        custody.create_record(
+            record_type="evidence_label_changed",
+            case_id=evidence.case_id,
+            evidence_id=evidence.id,
+            user_id=user_id,
+            sha256_input=evidence.sha256,
+            sha256_output=evidence.sha256,
+            details={
+                "provenance_schema_version": "1",
+                "evidence_id": str(evidence.id),
+                "original_filename": evidence.original_filename,
+                "old_evidence_label": old_label,
+                "new_evidence_label": rotulo,
+                "label_kind": "reference" if is_reference(evidence) else "questioned",
+            },
+        )
+        self.db.commit()
+        self.db.refresh(evidence)
+        return evidence
+
+    def assign_missing_evidence_labels(
+        self,
+        case_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> list[Evidence]:
+        """Assign Qn/Rn to active questioned items and references that still have no label."""
+        case = self.db.query(Case).filter(Case.id == case_id).first()
+        if case:
+            assert_case_not_closed(case)
+        self._lock_case_row(case_id)
+
+        rows = (
+            self.db.query(Evidence)
+            .filter(Evidence.case_id == case_id, Evidence.deleted_at.is_(None))
+            .order_by(Evidence.created_at.asc())
+            .all()
+        )
+        updated: list[Evidence] = []
+        for evidence in rows:
+            if is_derived(evidence):
+                continue
+            if evidence_item_label(evidence):
+                continue
+            prefix = evidence_label_prefix(evidence)
+            rotulo = self._next_evidence_label(case_id, prefix)
+            meta = dict(evidence.extra_metadata or {})
+            meta["evidence_label"] = rotulo
+            evidence.extra_metadata = meta
+            from sqlalchemy.orm.attributes import flag_modified
+
+            flag_modified(evidence, "extra_metadata")
+            self.db.flush()
+            custody = CustodyService(self.db)
+            custody.create_record(
+                record_type="evidence_label_changed",
+                case_id=evidence.case_id,
+                evidence_id=evidence.id,
+                user_id=user_id,
+                sha256_input=evidence.sha256,
+                sha256_output=evidence.sha256,
+                details={
+                    "provenance_schema_version": "1",
+                    "evidence_id": str(evidence.id),
+                    "original_filename": evidence.original_filename,
+                    "old_evidence_label": "",
+                    "new_evidence_label": rotulo,
+                    "label_kind": "reference" if is_reference(evidence) else "questioned",
+                    "assigned_automatically": True,
+                },
+            )
+            updated.append(evidence)
+
+        if updated:
+            self.db.commit()
+            for evidence in updated:
+                self.db.refresh(evidence)
+        return updated

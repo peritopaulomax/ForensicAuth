@@ -148,11 +148,12 @@ def compute_jaccard_cross(
 def _axis_legend(
     full_labels: Sequence[str],
     prefix: str,
+    filenames: Sequence[str] | None = None,
 ) -> Tuple[List[str], List[Dict[str, str]]]:
     """Gera rotulos curtos para eixos e mapeamento ref -> nome completo."""
-    short = [f"{prefix}{idx}" for idx in range(1, len(full_labels) + 1)]
-    legend = [{"ref": ref, "filename": name} for ref, name in zip(short, full_labels)]
-    return short, legend
+    from core.evidence_citation import axis_labels_and_legend
+
+    return axis_labels_and_legend(full_labels, prefix, filenames)
 
 
 def _parse_graphs(
@@ -257,6 +258,8 @@ def run_similarity_analysis(
     out_dir: Path,
     metrics: Optional[Sequence[str]] = None,
     reporter: ProgressFn = None,
+    reference_filenames: Sequence[str] | None = None,
+    questioned_filenames: Sequence[str] | None = None,
 ) -> Dict[str, Any]:
     """mode: with_reference | all_pairs."""
     chosen = list(metrics or ("jaccard", "wl_kernel"))
@@ -271,8 +274,8 @@ def run_similarity_analysis(
         quest_graphs = _parse_graphs(questioned_paths, questioned_labels, reporter, "Questionados")
         row_full = list(questioned_labels)
         col_full = list(reference_labels)
-        row_short, row_legend = _axis_legend(row_full, "Q")
-        col_short, col_legend = _axis_legend(col_full, "R")
+        row_short, row_legend = _axis_legend(row_full, "Q", questioned_filenames)
+        col_short, col_legend = _axis_legend(col_full, "R", reference_filenames)
         cross_mode = True
     elif mode == "all_pairs":
         if len(questioned_paths) < 2:
@@ -283,7 +286,7 @@ def run_similarity_analysis(
         graphs = _parse_graphs(all_paths, all_labels, reporter, "PDFs")
         quest_graphs = graphs
         row_full = col_full = all_labels
-        row_short, row_legend = _axis_legend(row_full, "PDF ")
+        row_short, row_legend = _axis_legend(row_full, "PDF ", questioned_filenames)
         col_short, col_legend = row_short, row_legend
         cross_mode = False
     else:

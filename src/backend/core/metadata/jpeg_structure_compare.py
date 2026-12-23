@@ -170,6 +170,7 @@ def build_comparison_report(
     evidence_ids: list[str],
     *,
     reference_index: int = 0,
+    filenames: list[str] | None = None,
 ) -> dict[str, Any]:
     """Extrai estruturas e compara todas contra a referência."""
     structures: list[dict[str, Any]] = []
@@ -181,6 +182,8 @@ def build_comparison_report(
         dump = dump_jpeg_structure(path)
         dump["label"] = label
         dump["evidence_id"] = ev_id
+        if filenames and idx < len(filenames) and filenames[idx]:
+            dump["filename"] = filenames[idx]
         if not dump.get("available"):
             errors.append(f"{label}: {dump.get('reason', 'falha')}")
         structures.append(dump)
@@ -287,10 +290,13 @@ def _dump_structure_for_matrix(
     label: str,
     evidence_id: str,
     errors: list[str],
+    filename: str | None = None,
 ) -> dict[str, Any]:
     dump = dump_jpeg_structure(path)
     dump["label"] = label
     dump["evidence_id"] = evidence_id
+    if filename:
+        dump["filename"] = filename
     if not dump.get("available"):
         errors.append(f"{label}: {dump.get('reason', 'falha')}")
     return dump
@@ -305,6 +311,8 @@ def build_similarity_matrix(
     reference_paths: list[str] | None = None,
     reference_labels: list[str] | None = None,
     reference_ids: list[str] | None = None,
+    questioned_filenames: list[str] | None = None,
+    reference_filenames: list[str] | None = None,
 ) -> dict[str, Any]:
     """Matriz verde/vermelha: match estrutural (marcadores, DQT, thumbnails APP; DHT só posição/tipo)."""
     if mode not in ("with_reference", "all_pairs"):
@@ -315,7 +323,10 @@ def build_similarity_matrix(
     for idx, path in enumerate(questioned_paths):
         label = questioned_labels[idx] if idx < len(questioned_labels) else path
         ev_id = questioned_ids[idx] if idx < len(questioned_ids) else ""
-        q_structures.append(_dump_structure_for_matrix(path, label, ev_id, errors))
+        filename = None
+        if questioned_filenames and idx < len(questioned_filenames):
+            filename = questioned_filenames[idx]
+        q_structures.append(_dump_structure_for_matrix(path, label, ev_id, errors, filename))
 
     if mode == "all_pairs":
         if len(q_structures) < 2:
@@ -392,7 +403,10 @@ def build_similarity_matrix(
     for idx, path in enumerate(ref_paths):
         label = ref_labels[idx] if idx < len(ref_labels) else path
         ev_id = ref_ids[idx] if idx < len(ref_ids) else ""
-        ref_structures.append(_dump_structure_for_matrix(path, label, ev_id, errors))
+        filename = None
+        if reference_filenames and idx < len(reference_filenames):
+            filename = reference_filenames[idx]
+        ref_structures.append(_dump_structure_for_matrix(path, label, ev_id, errors, filename))
 
     row_labels = [s.get("label") or s.get("filename") or "?" for s in ref_structures]
     col_labels = [s.get("label") or s.get("filename") or "?" for s in q_structures]

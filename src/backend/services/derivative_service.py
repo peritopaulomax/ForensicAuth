@@ -741,7 +741,8 @@ class DerivativeService:
                 {
                     "job_id": str(job.id),
                     "evidence_id": str(questioned.id),
-                    "evidence_label": questioned.original_filename,
+                    "evidence_label": (job.parameters or {}).get("evidence_citation")
+                    or questioned.original_filename,
                 }
             ]
 
@@ -771,7 +772,12 @@ class DerivativeService:
                 evidence.id,
                 layer_job.id,
             )
-            label = str(layer.get("evidence_label") or evidence.original_filename or "audio")
+            label = str(
+                layer.get("evidence_label")
+                or (layer_job.parameters or {}).get("evidence_citation")
+                or evidence.original_filename
+                or "audio"
+            )
             try:
                 bundle = load_plot_bundle(layer_dir, panel)
             except (OSError, json.JSONDecodeError, FileNotFoundError) as exc:

@@ -28,11 +28,13 @@ from core.reproducibility import (
 )
 from core.progress import JobProgressReporter, inject_progress
 from core.technique_ids import resolve_technique_id
+from core.evidence_citation import citation_from_parameters
 from core.evidence_role_resolver import resolve_evidence_parameters
 from core.technique_runtime import technique_runtime_status
 from models.analysis_job import AnalysisJob
 from models.evidence import Evidence
 from services.case_access import assert_case_not_closed
+from services.evidence_classification import evidence_citation
 
 
 def build_job_result_dir(
@@ -129,6 +131,8 @@ class JobService:
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Parametros invalidos: {msg}",
             )
+
+        resolved_parameters = self._stamp_evidence_citation(resolved_parameters, evidence)
 
         existing = self._find_active_duplicate(
             evidence_id=evidence_id,
@@ -233,19 +237,36 @@ class JobService:
                 for role in ("reference", "questioned", "evidence", "fingerprint")
             )
         )
-        if has_resolved_paths:
-            return parameters
+        if not has_resolved_paths:
+            parameters = resolve_evidence_parameters(
+                self.db,
+                parameters,
+                plugin_cls().parameters_schema,
+                technique=job.technique,
+            )
+            if job.technique == "jpeg_structure_compare":
+                self._validate_jpeg_structure_paths(parameters)
 
-        parameters = resolve_evidence_parameters(
-            self.db,
-            parameters,
-            plugin_cls().parameters_schema,
-            technique=job.technique,
-        )
-        if job.technique == "jpeg_structure_compare":
-            self._validate_jpeg_structure_paths(parameters)
+        if not citation_from_parameters(parameters):
+            evidence = None
+            if job.evidence_id:
+                evidence = self.db.query(Evidence).filter(Evidence.id == job.evidence_id).first()
+            parameters = self._stamp_evidence_citation(parameters, evidence)
 
         return parameters
+
+    @staticmethod
+    def _stamp_evidence_citation(
+        parameters: Dict[str, Any],
+        evidence: Optional[Evidence],
+    ) -> Dict[str, Any]:
+        """Congela o rótulo de exame no job. Jobs antigos sem o campo recebem o valor atual só na execução."""
+        stamped = dict(parameters)
+        if citation_from_parameters(stamped) or evidence is None:
+            return stamped
+        stamped["evidence_citation"] = evidence_citation(evidence)
+        stamped["evidence_original_filename"] = evidence.original_filename or evidence.filename
+        return stamped
 
     def _execute_plugin_analysis(
         self,

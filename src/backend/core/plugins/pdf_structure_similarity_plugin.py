@@ -60,11 +60,17 @@ class PDFStructureSimilarityPlugin(ForensicPlugin):
             ref_labels = list(parameters.get("reference_labels") or [])
             quest_paths = list(parameters.get("questioned_paths") or [])
             quest_labels = list(parameters.get("questioned_labels") or [])
+            ref_filenames = list(parameters.get("reference_filenames") or [])
+            quest_filenames = list(parameters.get("questioned_filenames") or [])
 
             if len(ref_labels) < len(ref_paths):
                 ref_labels.extend(Path(p).name for p in ref_paths[len(ref_labels) :])
             if len(quest_labels) < len(quest_paths):
                 quest_labels.extend(Path(p).name for p in quest_paths[len(quest_labels) :])
+            if len(ref_filenames) < len(ref_paths):
+                ref_filenames.extend(ref_labels[len(ref_filenames) :])
+            if len(quest_filenames) < len(quest_paths):
+                quest_filenames.extend(quest_labels[len(quest_filenames) :])
 
             out = run_similarity_analysis(
                 mode=mode,
@@ -74,6 +80,8 @@ class PDFStructureSimilarityPlugin(ForensicPlugin):
                 questioned_labels=quest_labels,
                 out_dir=tmpdir,
                 reporter=report,
+                reference_filenames=ref_filenames,
+                questioned_filenames=quest_filenames,
             )
             return {
                 "success": True,

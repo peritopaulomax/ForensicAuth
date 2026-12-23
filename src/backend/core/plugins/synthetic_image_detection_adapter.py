@@ -24,6 +24,7 @@ from core.reference_data.paths import (
     synthetic_representations_matrix,
     synthetic_score_matrix,
 )
+from core.evidence_citation import citation_from_parameters
 from core.synthetic_lr_reference import (
     AUGMENTATION_MULTIPLIER,
     DEFAULT_TYPICALITY_DISTANCE,
@@ -261,6 +262,7 @@ class SyntheticImageDetectionAdapter(ForensicPlugin):
                         typicality_k=int(parameters.get("typicality_k", DEFAULT_TYPICALITY_K)),
                         typicality_distance=str(parameters.get("typicality_distance", DEFAULT_TYPICALITY_DISTANCE)),
                         on_progress=lr_progress,
+                        questioned_citation=citation_from_parameters(parameters),
                     )
                     result["reference_lr"] = lr_report
                     result["reference_lr_report_filename"] = "lr_reference_report.json"

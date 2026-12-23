@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from core.evidence_role_overrides import resolve_evidence_schema
 from models.evidence import Evidence
+from services.evidence_classification import evidence_citation
 
 
 class EvidenceRoleResolver:
@@ -25,7 +26,7 @@ class EvidenceRoleResolver:
         *,
         expected_file_type: str | None = None,
         extra_validator: callable | None = None,
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, str]:
         try:
             ev_uuid = ev_id if isinstance(ev_id, uuid.UUID) else uuid.UUID(str(ev_id))
         except (ValueError, TypeError):
@@ -51,7 +52,8 @@ class EvidenceRoleResolver:
             )
         if extra_validator:
             extra_validator(ev)
-        return ev.file_path, ev.original_filename or ev.filename
+        filename = ev.original_filename or ev.filename
+        return ev.file_path, evidence_citation(ev), filename
 
     def _resolve_list(
         self,
@@ -59,18 +61,20 @@ class EvidenceRoleResolver:
         *,
         expected_file_type: str | None = None,
         extra_validator: callable | None = None,
-    ) -> tuple[list[str], list[str]]:
+    ) -> tuple[list[str], list[str], list[str]]:
         paths: list[str] = []
         labels: list[str] = []
+        filenames: list[str] = []
         for ev_id in ev_ids or []:
-            path, label = self._resolve_evidence(
+            path, label, filename = self._resolve_evidence(
                 ev_id,
                 expected_file_type=expected_file_type,
                 extra_validator=extra_validator,
             )
             paths.append(path)
             labels.append(label)
-        return paths, labels
+            filenames.append(filename)
+        return paths, labels, filenames
 
     def _resolve_fingerprint(self, case_id: Any, fingerprint_id: Any) -> str:
         if not case_id:
@@ -128,19 +132,21 @@ class EvidenceRoleResolver:
                 continue
 
             if is_multiple:
-                paths, labels = self._resolve_list(
+                paths, labels, filenames = self._resolve_list(
                     value if isinstance(value, list) else [value],
                     expected_file_type=expected_type,
                 )
                 resolved[f"{base_name}_paths"] = paths
                 resolved[f"{base_name}_labels"] = labels
+                resolved[f"{base_name}_filenames"] = filenames
             else:
-                path, label = self._resolve_evidence(
+                path, label, filename = self._resolve_evidence(
                     value,
                     expected_file_type=expected_type,
                 )
                 resolved[f"{base_name}_path"] = path
                 resolved[f"{base_name}_label"] = label
+                resolved[f"{base_name}_filename"] = filename
 
         return resolved
 

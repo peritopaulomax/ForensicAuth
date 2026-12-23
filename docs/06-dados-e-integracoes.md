@@ -54,6 +54,12 @@ O lote faz commit por item: falha isolada não desfaz elos já gravados e retorn
 
 Evidências do caso (questionados) podem ser agrupadas por `extra_metadata.questioned_group_label` (campo distinto de `reference_group_label` das referências). No upload, o Form `group_label` é obrigatório; evidências antigas sem o campo aparecem como **"Sem rotulo"**. Alterações posteriores usam `PATCH /evidences/{id}/group-label` ou bulk `POST /cases/{id}/evidences/group-label` e geram elo `evidence_group_label_changed`.
 
+### Rótulo da evidência
+
+Cada questionado ou referência também pode ter um rótulo curto próprio em `extra_metadata.evidence_label` (ex.: `Q1`, `R1`, `PDF1`). O nome original do arquivo permanece em `original_filename`; o arquivo em disco continua `{uuid}{ext}`. No upload, o Form opcional `evidence_label` define o valor; se omitido, o sistema atribui `Qn` a questionados e `Rn` a referências. O rótulo é único no caso (inclui evidências excluídas, para não reutilizar o identificador). Alterações usam `PATCH /evidences/{id}/evidence-label`; evidências antigas sem o campo podem receber numeração automática com `POST /cases/{id}/evidences/assign-evidence-labels`. Ambos geram elo `evidence_label_changed`. Derivados não recebem esse rótulo neste recorte.
+
+Na submissão do job, o backend congela a citação em `parameters.evidence_citation` (rótulo, ou o nome original se ainda não houver rótulo) e, nas comparações, grava `*_labels` com essa citação e `*_filenames` com o nome original. Gráficos de LR, overlays de áudio/LTAS e matrizes JPEG/PDF/vídeo usam a citação nos eixos e legendas; a legenda das matrizes continua apontando para o arquivo. Legend as de população ou técnica (H0/H1, real/sintética, convergente/divergente) não mudam. Sem rótulo, a citação cai no `original_filename`.
+
 **Peritus ≠ VCP.** São canais distintos (`peritus_bridge_service` vs `case_transfer_service`). O diretório `data/peritus_cases/` é o workspace do bridge legado do Peritus (cópia/extração do ZIP), não o destino do VCP.
 
 ## Migrações

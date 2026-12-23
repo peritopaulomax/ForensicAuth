@@ -26,6 +26,7 @@ from forensics.audio_spoofing.runtime import (
     AUDIO_SPOOFING_ANALYSIS_WEDEFENSE,
     REGISTERED_AUDIO_SPOOFING_ANALYSES,
 )
+from core.evidence_citation import title_with_citation
 from core.progress import ProgressCallback, report_progress
 from sklearn.metrics import roc_curve
 
@@ -1361,6 +1362,7 @@ def _build_report(
     scored: pd.DataFrame | None = None,
     use_latent_typicality: bool = False,
     typicality_refs: dict[str, TypicalityReference] | None = None,
+    questioned_citation: str | None = None,
 ) -> dict[str, Any]:
     if scored is None:
         scored = _score_dataframe(split, model, calibration, feature_cols)
@@ -1379,17 +1381,22 @@ def _build_report(
     distribution_name = "lr_reference_distribution.png"
     identity_name = "lr_reference_identity.png"
     summary_name = "lr_reference_summary.txt"
-    _plot_tippett(plot_dir / tippett_name, test, "Tippett plot — spoofing de audio")
+    _plot_tippett(
+        plot_dir / tippett_name,
+        test,
+        title_with_citation("Tippett plot — spoofing de audio", questioned_citation),
+    )
     _plot_distribution(
         plot_dir / distribution_name,
         test,
-        "Distribuicao das LRs — populacao de referencia (audio)",
+        title_with_citation("Distribuicao das LRs — populacao de referencia (audio)", questioned_citation),
         questioned_log10_lr=questioned.get("log10_lr"),
+        questioned_citation=questioned_citation,
     )
     identity_mse = _plot_identity(
         plot_dir / identity_name,
         test,
-        "Funcao identidade — populacao de referencia (audio)",
+        title_with_citation("Funcao identidade — populacao de referencia (audio)", questioned_citation),
     )
 
     feature_weights = _classifier_feature_importance(model, feature_cols)
@@ -1497,6 +1504,7 @@ def compute_reference_lr(
     selected_augmentations: tuple[str, ...] | None = None,
     use_latent_typicality: bool = False,
     on_progress: ProgressCallback | None = None,
+    questioned_citation: str | None = None,
 ) -> dict[str, Any]:
     import time
 
@@ -1660,6 +1668,7 @@ def compute_reference_lr(
             scored=scored,
             use_latent_typicality=use_latent_typicality,
             typicality_refs=typicality_refs,
+            questioned_citation=questioned_citation,
         )
 
     msg = (
@@ -1803,4 +1812,5 @@ def compute_reference_lr(
         scored=scored,
         use_latent_typicality=use_latent_typicality,
         typicality_refs=typicality_refs,
+        questioned_citation=questioned_citation,
     )

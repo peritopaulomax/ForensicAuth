@@ -19,6 +19,7 @@ from forensics.audio_spoofing.runtime import (
     VALID_AUDIO_SPOOFING_ANALYSES,
     runtime_status,
 )
+from core.evidence_citation import citation_from_parameters
 from core.progress import pop_progress_callback, report_progress
 from core.audio_spoofing_lr_reference import (
     META_CLASSIFIERS,
@@ -342,6 +343,7 @@ class AudioSpoofingAdapter(ForensicPlugin):
                         selected_augmentations=selected_augs,
                         use_latent_typicality=use_latent_typicality,
                         on_progress=lr_progress,
+                        questioned_citation=citation_from_parameters(parameters),
                     )
                     result["reference_lr"] = lr_report
                     result["reference_lr_report_filename"] = "lr_reference_report.json"

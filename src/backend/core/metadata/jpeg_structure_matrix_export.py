@@ -28,25 +28,51 @@ def _alias_for(role: str, index: int) -> str:
     return f"{prefix}{index + 1}"
 
 
+def _display_aliases(labels: list[Any], role: str) -> list[str]:
+    from core.evidence_citation import uses_exam_axis_labels
+
+    cleaned = [str(item) for item in labels]
+    if uses_exam_axis_labels(cleaned):
+        return [item.strip() for item in cleaned]
+    return [_alias_for(role, i) for i in range(len(cleaned))]
+
+
+def _legend_name(labels: list[Any], filenames: list[Any] | None, index: int) -> str:
+    from core.evidence_citation import uses_exam_axis_labels
+
+    label = str(labels[index]) if index < len(labels) else "?"
+    if (
+        uses_exam_axis_labels([str(item) for item in labels])
+        and filenames
+        and index < len(filenames)
+        and str(filenames[index]).strip()
+    ):
+        return str(filenames[index])
+    return label
+
+
 def build_matrix_legend(payload: dict[str, Any]) -> dict[str, str]:
-    """Mapa alias → rótulo de arquivo."""
+    """Mapa alias → nome original do arquivo."""
     legend: dict[str, str] = {}
     matrix = payload.get("matrix") or {}
     mode = payload.get("mode", "all_pairs")
     row_labels = matrix.get("row_labels") or []
     col_labels = matrix.get("col_labels") or []
-    rows = matrix.get("rows") or []
+    row_filenames = matrix.get("row_filenames") or []
+    col_filenames = matrix.get("col_filenames") or []
 
     if mode == "with_reference":
-        for i, label in enumerate(row_labels):
-            legend[_alias_for("reference", i)] = str(label)
-        for i, label in enumerate(col_labels):
-            legend[_alias_for("questioned", i)] = str(label)
+        row_aliases = _display_aliases(row_labels, "reference")
+        col_aliases = _display_aliases(col_labels, "questioned")
+        for i, alias in enumerate(row_aliases):
+            legend[alias] = _legend_name(row_labels, row_filenames, i)
+        for i, alias in enumerate(col_aliases):
+            legend[alias] = _legend_name(col_labels, col_filenames, i)
     else:
-        for i, label in enumerate(row_labels):
-            alias = _alias_for("questioned", i)
+        row_aliases = _display_aliases(row_labels, "questioned")
+        for i, alias in enumerate(row_aliases):
             if alias not in legend:
-                legend[alias] = str(label)
+                legend[alias] = _legend_name(row_labels, row_filenames, i)
     return legend
 
 
@@ -63,7 +89,18 @@ def enrich_matrix_payload(
     enriched["comparison_rules"] = dict(COMPARISON_RULES)
     enriched["reference_evidence_ids"] = list(reference_evidence_ids)
     enriched["questioned_evidence_ids"] = list(questioned_evidence_ids)
-    enriched["legend"] = build_matrix_legend(payload)
+    matrix = dict(enriched.get("matrix") or {})
+    if matrix:
+        ref_structs = enriched.get("reference_structures") or []
+        quest_structs = enriched.get("questioned_structures") or []
+        if enriched.get("mode") == "with_reference":
+            matrix["row_filenames"] = [str(s.get("filename") or s.get("label") or "") for s in ref_structs]
+            matrix["col_filenames"] = [str(s.get("filename") or s.get("label") or "") for s in quest_structs]
+        else:
+            matrix["row_filenames"] = [str(s.get("filename") or s.get("label") or "") for s in quest_structs]
+            matrix["col_filenames"] = list(matrix["row_filenames"])
+        enriched["matrix"] = matrix
+    enriched["legend"] = build_matrix_legend(enriched)
     enriched["generated_at"] = datetime.now(timezone.utc).isoformat()
     return enriched
 
@@ -73,18 +110,19 @@ def _matrix_to_grid(payload: dict[str, Any]) -> tuple[np.ndarray, list[str], lis
     matrix = payload.get("matrix") or {}
     mode = payload.get("mode", "all_pairs")
     rows = matrix.get("rows") or []
+    row_labels = matrix.get("row_labels") or []
     col_labels = matrix.get("col_labels") or []
     n_rows = len(rows)
     n_cols = len(col_labels)
     grid = np.full((n_rows, n_cols), np.nan, dtype=float)
 
     if mode == "with_reference":
-        row_aliases = [_alias_for("reference", i) for i in range(n_rows)]
-        col_aliases = [_alias_for("questioned", i) for i in range(n_cols)]
+        row_aliases = _display_aliases(row_labels, "reference")
+        col_aliases = _display_aliases(col_labels, "questioned")
         title_suffix = "padrões × questionados"
     else:
-        row_aliases = [_alias_for("questioned", i) for i in range(n_rows)]
-        col_aliases = [_alias_for("questioned", i) for i in range(n_cols)]
+        row_aliases = _display_aliases(row_labels, "questioned")
+        col_aliases = _display_aliases(col_labels, "questioned")
         title_suffix = "questionados × questionados"
 
     for i, row in enumerate(rows):
@@ -189,6 +227,14 @@ def render_matrix_txt(payload: dict[str, Any], output_path: Path) -> None:
     mode = payload.get("mode", "all_pairs")
     legend = payload.get("legend") or build_matrix_legend(payload)
     rows = matrix.get("rows") or []
+    row_labels = matrix.get("row_labels") or []
+    col_labels = matrix.get("col_labels") or []
+    if mode == "with_reference":
+        row_aliases = _display_aliases(row_labels, "reference")
+        col_aliases = _display_aliases(col_labels, "questioned")
+    else:
+        row_aliases = _display_aliases(row_labels, "questioned")
+        col_aliases = _display_aliases(col_labels, "questioned")
     lines: list[str] = [
         "Comparação de estruturas JPEG — relatório de matriz",
         f"Modo: {mode}",
@@ -199,7 +245,7 @@ def render_matrix_txt(payload: dict[str, Any], output_path: Path) -> None:
         "Legenda alias → arquivo:",
     ]
 
-    for alias in sorted(legend.keys(), key=lambda a: (a[0], int(a[1:]) if a[1:].isdigit() else 0)):
+    for alias in sorted(legend.keys()):
         lines.append(f"  {alias}: {legend[alias]}")
 
     matches: list[str] = []
@@ -207,10 +253,10 @@ def render_matrix_txt(payload: dict[str, Any], output_path: Path) -> None:
 
     if mode == "with_reference":
         for i, row in enumerate(rows):
-            r_alias = _alias_for("reference", i)
+            r_alias = row_aliases[i] if i < len(row_aliases) else _alias_for("reference", i)
             for cell in row.get("cells") or []:
                 j = int(cell.get("col_index", 0))
-                q_alias = _alias_for("questioned", j)
+                q_alias = col_aliases[j] if j < len(col_aliases) else _alias_for("questioned", j)
                 pair = f"{r_alias} × {q_alias}"
                 if cell.get("unavailable"):
                     diverges.append(f"{pair}: indisponível ({cell.get('reason') or '?'})")
@@ -221,12 +267,12 @@ def render_matrix_txt(payload: dict[str, Any], output_path: Path) -> None:
                     diverges.append(f"{pair}: ✗ ({reason})")
     else:
         for i, row in enumerate(rows):
-            q_row = _alias_for("questioned", i)
+            q_row = row_aliases[i] if i < len(row_aliases) else _alias_for("questioned", i)
             for cell in row.get("cells") or []:
                 j = int(cell.get("col_index", 0))
                 if i == j:
                     continue
-                q_col = _alias_for("questioned", j)
+                q_col = col_aliases[j] if j < len(col_aliases) else _alias_for("questioned", j)
                 pair = f"{q_row} × {q_col}"
                 if cell.get("unavailable"):
                     diverges.append(f"{pair}: indisponível")

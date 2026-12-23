@@ -36,6 +36,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBClassifier
 
+from core.evidence_citation import questioned_lr_legend, title_with_citation
 from core.progress import ProgressCallback, report_progress
 
 matplotlib.use("Agg")
@@ -1248,7 +1249,13 @@ def _plot_tippett(path: Path, df: pd.DataFrame, title: str) -> None:
     plt.close()
 
 
-def _plot_distribution(path: Path, df: pd.DataFrame, title: str, questioned_log10_lr: float | None = None) -> None:
+def _plot_distribution(
+    path: Path,
+    df: pd.DataFrame,
+    title: str,
+    questioned_log10_lr: float | None = None,
+    questioned_citation: str | None = None,
+) -> None:
     fake = df.loc[df["y_fake"].eq(1), "log10_lr_real"].to_numpy(dtype=float)
     real = df.loc[df["y_fake"].eq(0), "log10_lr_real"].to_numpy(dtype=float)
     values = np.concatenate([fake, real])
@@ -1258,7 +1265,13 @@ def _plot_distribution(path: Path, df: pd.DataFrame, title: str, questioned_log1
     plt.hist(real, bins=bins, alpha=0.6, label="real", color="blue")
     plt.axvline(0, color="black", linewidth=1, linestyle="--")
     if questioned_log10_lr is not None and np.isfinite(questioned_log10_lr):
-        plt.axvline(questioned_log10_lr, color="red", linewidth=2, linestyle="--", label="LR da evidência")
+        plt.axvline(
+            questioned_log10_lr,
+            color="red",
+            linewidth=2,
+            linestyle="--",
+            label=questioned_lr_legend(questioned_citation),
+        )
     plt.xlabel("log10 LR (positivo favorece real)")
     plt.ylabel("contagem")
     plt.title(title)
@@ -1889,6 +1902,7 @@ def _build_report(
     typicality_system: str = DEFAULT_TYPICALITY_SYSTEM,
     typicality_k: int = DEFAULT_TYPICALITY_K,
     typicality_distance: str = DEFAULT_TYPICALITY_DISTANCE,
+    questioned_citation: str | None = None,
 ) -> dict[str, Any]:
     if scored is None:
         scored = _score_dataframe(split, model, calibration, feature_cols)
@@ -1912,14 +1926,19 @@ def _build_report(
     distribution_name = "lr_reference_distribution.png"
     identity_name = "lr_reference_identity.png"
     summary_name = "lr_reference_summary.txt"
-    _plot_tippett(plot_dir / tippett_name, test, "Tippett plot")
+    _plot_tippett(plot_dir / tippett_name, test, title_with_citation("Tippett plot", questioned_citation))
     _plot_distribution(
         plot_dir / distribution_name,
         test,
-        "Distribuicao das LRs - populacao de referencia",
+        title_with_citation("Distribuicao das LRs - populacao de referencia", questioned_citation),
         questioned_log10_lr=questioned.get("log10_lr"),
+        questioned_citation=questioned_citation,
     )
-    identity_mse = _plot_identity(plot_dir / identity_name, test, "Funcao identidade - populacao de referencia")
+    identity_mse = _plot_identity(
+        plot_dir / identity_name,
+        test,
+        title_with_citation("Funcao identidade - populacao de referencia", questioned_citation),
+    )
 
     feature_weights = _classifier_feature_importance(model, feature_cols)
     sample_rows = int(len(scored)) if scored is not None else int(len(split))
@@ -2024,6 +2043,7 @@ def compute_reference_lr(
     typicality_k: int = DEFAULT_TYPICALITY_K,
     typicality_distance: str = DEFAULT_TYPICALITY_DISTANCE,
     on_progress: ProgressCallback | None = None,
+    questioned_citation: str | None = None,
 ) -> dict[str, Any]:
     import logging
     import time
@@ -2235,6 +2255,7 @@ def compute_reference_lr(
             typicality_system=typicality_system,
             typicality_k=typicality_k,
             typicality_distance=typicality_distance,
+            questioned_citation=questioned_citation,
         )
 
     msg = (
@@ -2321,6 +2342,7 @@ def compute_reference_lr(
                 typicality_system=typicality_system,
                 typicality_k=typicality_k,
                 typicality_distance=typicality_distance,
+                questioned_citation=questioned_citation,
             )
         cache_key = promoted_key
 
@@ -2440,4 +2462,5 @@ def compute_reference_lr(
         typicality_system=typicality_system,
         typicality_k=typicality_k,
         typicality_distance=typicality_distance,
+        questioned_citation=questioned_citation,
     )

@@ -119,12 +119,9 @@ def compose_overlay_figure(
             else:
                 color = c0 if len(traces) == 1 or trace_index % 2 == 0 else c1
                 short = _short_trace_label(base_name)
-                legend = (
-                    f"Áudio {audio_index + 1} — {short}"
-                    if len(traces) > 1
-                    else f"Áudio {audio_index + 1}"
-                )
-                hover = f"{legend} — {evidence_label}<br>%{{x}}<br>%{{y}}<extra></extra>"
+                cite = str(evidence_label or "").strip() or f"Áudio {audio_index + 1}"
+                legend = f"{cite} — {short}" if len(traces) > 1 else cite
+                hover = f"{legend}<br>%{{x}}<br>%{{y}}<extra></extra>"
             fig.add_trace(
                 go.Scatter(
                     x=_as_floats(trace.get("x")),

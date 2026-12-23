@@ -89,6 +89,39 @@ def questioned_group_label(evidence: Evidence) -> str:
     return "Sem rotulo"
 
 
+EVIDENCE_LABEL_MAX_LEN = 64
+
+
+def evidence_item_label(evidence: Evidence) -> str:
+    """Rotulo curto da evidencia em si (Q1, R1, PDF1). Vazio se ainda nao atribuido."""
+    meta = evidence_metadata(evidence)
+    label = meta.get("evidence_label")
+    if label and str(label).strip():
+        return str(label).strip()
+    return ""
+
+
+def evidence_citation(evidence: Evidence) -> str:
+    """Identidade de exame: rótulo curto, ou o nome original se ainda não houver rótulo."""
+    label = evidence_item_label(evidence)
+    if label:
+        return label
+    return str(evidence.original_filename or evidence.filename or "").strip()
+
+
+def evidence_label_prefix_from_metadata(meta: Dict[str, Any] | None) -> str:
+    data = meta or {}
+    if data.get("is_reference") or data.get("prnu_reference") or data.get("reference"):
+        return "R"
+    return "Q"
+
+
+def evidence_label_prefix(evidence: Evidence) -> str:
+    if is_reference(evidence):
+        return "R"
+    return "Q"
+
+
 def group_case_evidences_by_label(evidences: list[Evidence]) -> list[dict]:
     """Group case (questioned) evidences by questioned_group_label."""
     buckets: dict[str, list[Evidence]] = {}

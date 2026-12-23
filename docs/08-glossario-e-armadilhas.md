@@ -6,6 +6,7 @@
 |-------|-------------|
 | **Caso (Case)** | Container com número protocolar |
 | **Evidência** | Arquivo + metadados + SHA-256 |
+| **Rótulo da evidência** | Identidade curta de exame (`Q1`, `R1`) em `extra_metadata.evidence_label`; gráficos citam esse rótulo, o arquivo original e o hash permanecem a identidade forense |
 | **Job / AnalysisJob** | Execução de uma técnica (preview exploratório) |
 | **Plugin / Técnica** | Implementação de `ForensicPlugin` registrada |
 | **Custódia** | Cadeia INSERT-only de elos oficiais (não a cada job) |

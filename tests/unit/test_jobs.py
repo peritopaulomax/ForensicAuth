@@ -29,7 +29,11 @@ class TestJobService:
         assert job.id is not None
         assert job.status == "pending"
         assert job.technique == "mock_technique"
-        assert job.parameters == {"threshold": 0.5}
+        assert job.parameters == {
+            "threshold": 0.5,
+            "evidence_citation": "foto_original.jpg",
+            "evidence_original_filename": "foto_original.jpg",
+        }
         assert job.evidence_id == sample_evidence.id
         assert job.created_by == test_user.id
 
