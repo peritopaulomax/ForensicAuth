@@ -32,6 +32,9 @@ interface Props {
   cols: number;
   onCols: (cols: number) => void;
   templateLabel: string;
+  templates: { id: string; label: string }[];
+  templateId: string | null;
+  onTemplate: (id: string | null) => void;
   onCreateField: () => void;
   onMark: () => void;
   onProof: () => void;
@@ -126,8 +129,18 @@ export default function HexToolbar(p: Props) {
         <label className="mut" htmlFor="hx-tp">
           Template
         </label>
-        <select id="hx-tp" style={{ maxWidth: 230 }} value="auto" onChange={() => undefined}>
+        <select
+          id="hx-tp"
+          style={{ maxWidth: 230 }}
+          value={p.templateId ?? "auto"}
+          onChange={(e) => p.onTemplate(e.target.value === "auto" ? null : e.target.value)}
+        >
           <option value="auto">{p.templateLabel}</option>
+          {p.templates.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label}
+            </option>
+          ))}
         </select>
         <button type="button" className="b pri" onClick={p.onCreateField}>
           <Icon d="M8 3v10M3 8h10" /> Criar campo da seleção

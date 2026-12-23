@@ -32,6 +32,8 @@ interface Props {
   onSelect: (a: number, b: number, opts: { extend?: boolean; live?: boolean; scroll?: boolean }) => void;
   onDragEnd: () => void;
   onPickField: (field: OverlayField) => void;
+  /** Campos de template aplicado: têm precedência sobre o leitor. */
+  templateAt?: (offset: number) => OverlayField | null;
   children?: React.ReactNode;
 }
 
@@ -177,7 +179,7 @@ export default function HexGrid(props: Props) {
         continue;
       }
       const b = bytes.byte(o);
-      const field = overlay?.fieldAt(o) ?? null;
+      const field = props.templateAt?.(o) ?? overlay?.fieldAt(o) ?? null;
       const cls: string[] = [];
       if (o >= selA && o <= selB) cls.push("sl");
       else if (nodeRanges.length && inRanges(o, nodeRanges)) cls.push("f");
@@ -252,12 +254,12 @@ export default function HexGrid(props: Props) {
           }}
           onDoubleClick={(e) => {
             const o = offsetAt(e.target);
-            const field = o != null ? overlay?.fieldAt(o) : null;
+            const field = o != null ? props.templateAt?.(o) ?? overlay?.fieldAt(o) : null;
             if (field) onPickField(field);
           }}
           onMouseMove={(e) => {
             const o = offsetAt(e.target);
-            const field = o != null && !drag.current ? overlay?.fieldAt(o) ?? null : null;
+            const field = o != null && !drag.current ? props.templateAt?.(o) ?? overlay?.fieldAt(o) ?? null : null;
             setTip(field && o != null ? { x: e.clientX, y: e.clientY, field, offset: o } : null);
           }}
           onMouseLeave={() => setTip(null)}

@@ -23,6 +23,8 @@ export class TreeModel {
   private open = new Set<number>();
   private loading = new Map<string, Promise<void>>();
   private listeners = new Set<() => void>();
+  /** Nós do template aplicado: ids negativos, raiz acima da estrutura do leitor, sem pedidos. */
+  private extra: { roots: number[]; kids: Map<number, number[]> } | null = null;
   version = 0;
 
   constructor(private evidenceId: string) {}
@@ -43,6 +45,48 @@ export class TreeModel {
 
   isOpen(id: number) {
     return this.open.has(id);
+  }
+
+  setExtra(nodes: HexNode[] | null) {
+    if (this.extra) {
+      for (const [id, list] of this.extra.kids) {
+        this.nodes.delete(id);
+        list.forEach((k) => this.nodes.delete(k));
+      }
+      this.extra.roots.forEach((id) => this.nodes.delete(id));
+    }
+    this.extra = null;
+    if (nodes?.length) {
+      const extra = { roots: [] as number[], kids: new Map<number, number[]>() };
+      for (const node of nodes) {
+        this.nodes.set(node.id, node);
+        if (node.parent_id == null) extra.roots.push(node.id);
+        else extra.kids.set(node.parent_id, [...(extra.kids.get(node.parent_id) ?? []), node.id]);
+      }
+      extra.roots.forEach((id) => {
+        this.open.add(id);
+        const first = extra.kids.get(id)?.[0];
+        if (first != null && extra.kids.has(first)) this.open.add(first);
+      });
+      this.extra = extra;
+    }
+    this.changed();
+  }
+
+  extraLeaves(): HexNode[] {
+    if (!this.extra) return [];
+    const out: HexNode[] = [];
+    const walk = (id: number) => {
+      const kids = this.extra!.kids.get(id);
+      if (!kids?.length) {
+        const node = this.nodes.get(id);
+        if (node && this.extra!.roots.indexOf(id) < 0) out.push(node);
+        return;
+      }
+      kids.forEach(walk);
+    };
+    this.extra.roots.forEach(walk);
+    return out;
   }
 
   roots(): HexNode[] {
@@ -88,13 +132,18 @@ export class TreeModel {
     const next = force ?? !this.open.has(id);
     if (next) {
       this.open.add(id);
-      if (!this.kids.has(id)) await this.loadPage(id, 0);
+      if (id > 0 && !this.kids.has(id)) await this.loadPage(id, 0);
     } else this.open.delete(id);
     this.changed();
   }
 
   /** Abre os ancestrais e traz, num pedido só, as páginas que faltam em todos os níveis do caminho. */
   async reveal(path: PathItem[]) {
+    if (path.length && path[0].id < 0) {
+      path.slice(0, -1).forEach((p) => this.open.add(p.id));
+      this.changed();
+      return;
+    }
     if (!this.kids.has(null)) await this.loadPage(null, 0);
     const missing: number[] = [];
     for (let i = 0; i < path.length - 1; i++) {
@@ -111,6 +160,17 @@ export class TreeModel {
 
   flatten(): TreeRow[] {
     const rows: TreeRow[] = [];
+    const extra = this.extra;
+    const walkExtra = (ids: number[], parent: number | null, depth: number) => {
+      ids.forEach((id, index) => {
+        const node = this.nodes.get(id) ?? null;
+        const isOpen = this.open.has(id);
+        rows.push({ node, depth, parent, index, open: isOpen });
+        const kids = extra?.kids.get(id);
+        if (isOpen && kids) walkExtra(kids, id, depth + 1);
+      });
+    };
+    if (extra) walkExtra(extra.roots, null, 0);
     const walk = (parent: number | null, depth: number) => {
       const kids = this.kids.get(parent);
       if (!kids) return;

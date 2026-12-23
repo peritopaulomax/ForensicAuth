@@ -321,6 +321,218 @@ export interface SearchBody {
   encoding?: string;
 }
 
+export interface TimeUnit {
+  time: number;
+  duration: number;
+  offset: number;
+  size: number;
+  bytes: number;
+  count: number;
+  node_id: number;
+}
+
+export interface Timeline {
+  units: TimeUnit[];
+  total: number;
+  reduced?: boolean;
+  bucket?: number;
+  unit_label?: string;
+  duration?: number;
+  precision: string;
+  finding_spans?: { code: string; severity: string; start: number; end: number; offset: number }[];
+}
+
+export async function getTimeline(id: string) {
+  return (await call(() => api.get<Timeline>(`${base(id)}/time`, { params: { max_points: 2000 } }))).data;
+}
+
+export async function getRangeStats(id: string, offset: number, length: number) {
+  return (
+    await call(() =>
+      api.get<{ histogram: { counts: number[]; length: number } }>(`${base(id)}/stats`, { params: { offset, length } }),
+    )
+  ).data.histogram;
+}
+
+export interface RepeatPoint {
+  offset: number;
+  time: number | null;
+  node_id: number | null;
+  end?: number;
+  count?: number;
+}
+
+export interface RepeatCopy {
+  count: number;
+  first_index: number;
+  second_index: number;
+  first: RepeatPoint & { end: number };
+  second: RepeatPoint & { end: number };
+  occurrences: (RepeatPoint & { end: number; count: number })[];
+  duration: number;
+  filter: string;
+}
+
+export interface RepeatPeriodic {
+  period_units: number;
+  period_s: number | null;
+  repetitions: number;
+  partial: boolean;
+  start: RepeatPoint;
+  end: { end: number; time: number | null };
+  duration: number;
+}
+
+export interface RepeatResult {
+  units: number;
+  unit_label: string;
+  repeats: RepeatCopy[];
+  periodic: RepeatPeriodic[];
+  limit_reached: boolean;
+  filter: string;
+}
+
+export function structuralRepeats(id: string, onProgress?: (job: JobState<RepeatResult>) => void) {
+  return runJob<RepeatResult>(id, () => api.post(`${base(id)}/patterns`, { kind: "structural" }), onProgress);
+}
+
+export interface CompareRow {
+  key: string;
+  label: string;
+  a: unknown;
+  b: unknown;
+  different: boolean;
+}
+
+export interface StructureComparison {
+  comparisons: {
+    reference_id: string;
+    reference_name: string;
+    result: {
+      summary_rows: CompareRow[];
+      field_counts: Record<string, number>;
+      field_differences: { path: string; kind: string; a: unknown; b: unknown; a_offset: number | null; b_offset: number | null }[];
+      partial: boolean;
+      note: string;
+      first_difference: number | null;
+    };
+  }[];
+}
+
+export function compareStructure(id: string, referenceId: string, onProgress?: (job: JobState<StructureComparison>) => void) {
+  return runJob<StructureComparison>(
+    id,
+    () => api.post(`${base(id)}/compare`, { reference_ids: [referenceId], mode: "structure" }),
+    onProgress,
+  );
+}
+
+export type Nature = "fact" | "interpretation" | "hypothesis";
+
+export interface Annotation {
+  id: string;
+  thread_id: string;
+  ranges: [number, number][];
+  title: string;
+  note: string;
+  color: string;
+  nature: Nature;
+  revision: number;
+  version: number;
+  deleted: boolean;
+}
+
+export async function listAnnotations(id: string) {
+  return (await call(() => api.get<{ annotations: Annotation[] }>(`${base(id)}/annotations`))).data.annotations;
+}
+
+export async function createAnnotation(id: string, body: { ranges: [number, number][]; title: string; nature: Nature }) {
+  return (await call(() => api.post<Annotation>(`${base(id)}/annotations`, body))).data;
+}
+
+export async function deleteAnnotation(id: string, threadId: string, revision: number) {
+  return (await call(() => api.delete<Annotation>(`${base(id)}/annotations/${threadId}`, { params: { revision } }))).data;
+}
+
+export type TemplateStatus = "draft" | "submitted" | "approved" | "returned";
+
+export interface HexTemplate {
+  id: string;
+  name: string;
+  version: number;
+  sha256: string;
+  status: TemplateStatus;
+  source: string;
+  license: string;
+  previous_id: string | null;
+  author_id: string;
+  author: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  banner: string | null;
+}
+
+export interface AppliedTemplate {
+  banner: string | null;
+  nodes: HexNode[];
+  findings: Finding[];
+  partial: boolean;
+  sha256: string;
+  version: number;
+}
+
+const tpl = "/hex-inspector/templates";
+
+export async function listTemplates() {
+  return (await call(() => api.get<{ templates: HexTemplate[] }>(tpl))).data.templates;
+}
+
+export async function createTemplate(name: string, source: string) {
+  return (await call(() => api.post<HexTemplate>(tpl, { name, source }))).data;
+}
+
+export async function updateTemplate(id: string, name: string, source: string) {
+  return (await call(() => api.put<HexTemplate>(`${tpl}/${id}`, { name, source }))).data;
+}
+
+export async function newTemplateVersion(id: string, name: string, source: string) {
+  return (await call(() => api.post<HexTemplate>(`${tpl}/${id}/versions`, { name, source }))).data;
+}
+
+export async function submitTemplate(id: string) {
+  return (await call(() => api.post<HexTemplate>(`${tpl}/${id}/submit`))).data;
+}
+
+export async function approveTemplate(id: string) {
+  return (await call(() => api.post<HexTemplate>(`${tpl}/${id}/approve`))).data;
+}
+
+export async function returnTemplate(id: string, reason: string) {
+  return (await call(() => api.post<HexTemplate>(`${tpl}/${id}/return`, { reason }))).data;
+}
+
+export async function applyTemplate(evidenceId: string, templateId: string) {
+  return (await call(() => api.post<AppliedTemplate>(`${base(evidenceId)}/templates/${templateId}/apply`))).data;
+}
+
+export interface ProofResult {
+  path: string;
+  png: string;
+  text: string;
+  sha256: string;
+  offset: number;
+  length: number;
+  reader_version: string;
+  template: string;
+  template_version: string;
+}
+
+export async function materializeProof(evidenceId: string, offset: number, length: number, templateId?: string | null) {
+  const params: Record<string, string | number> = { offset, length };
+  if (templateId) params.template_id = templateId;
+  return (await call(() => api.post<ProofResult>(`${base(evidenceId)}/materialize`, null, { params }))).data;
+}
+
 export function search(id: string, body: SearchBody, onProgress?: (job: JobState<{ hits: (number | SearchHit)[] }>) => void) {
   return runJob<{ hits: (number | SearchHit)[]; count: number; partial: boolean }>(
     id,

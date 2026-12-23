@@ -7,24 +7,36 @@ import HexHeader from "./HexHeader";
 import HexMinimap, { type MapBlock } from "./HexMinimap";
 import HexToolbar, { type SearchMode } from "./HexToolbar";
 import StructureTree from "./StructureTree";
+import { CompareTab, EntropyTab, HistogramTab, MarksTab, ProofTab, RepeatsTab, TimelineTab } from "./dock/AnalysisTabs";
+import TemplateTab from "./dock/TemplateTab";
+import { useHexTemplates, STATUS_TEXT } from "./useHexTemplates";
+import { useAuthStore } from "@/store/authStore";
 import {
   HexError,
   buildIndex,
+  createAnnotation,
+  deleteAnnotation,
   fileStats,
   getCoverage,
   getFindings,
   getInfo,
   getNodesAt,
   getTimeAt,
+  listAnnotations,
   search,
+  structuralRepeats,
   toHexError,
+  type Annotation,
   type CoverageRegion,
+  type FileProfile,
   type Finding,
   type HexInfo,
   type HexNode,
   type JobHandle,
+  type Nature,
   type OverlayField,
   type PathItem,
+  type RepeatResult,
   type SearchBody,
   type SearchHit,
   type Status,
@@ -96,7 +108,11 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
   const indexHandle = useRef<JobHandle<unknown> | null>(null);
   const [regions, setRegions] = useState<CoverageRegion[]>([]);
   const [findings, setFindings] = useState<Finding[] | null>(null);
-  const [profile, setProfile] = useState<{ values: number[]; block: number } | null>(null);
+  const [profile, setProfile] = useState<FileProfile | null>(null);
+  const [marks, setMarks] = useState<Annotation[]>([]);
+  const [hv, setHv] = useState(-1);
+  const [repeatState, setRepeatState] = useState<{ result: RepeatResult | null; error: string; progress: number | null } | null>(null);
+  const repeatHandle = useRef<JobHandle<unknown> | null>(null);
   const [toast, setToast] = useState("");
   const toastTimer = useRef<number>();
 
@@ -142,6 +158,17 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
     toastTimer.current = window.setTimeout(() => setToast(""), 2200);
   }, []);
 
+  const me = useAuthStore((st) => st.user);
+  const templates = useHexTemplates({
+    evidenceId,
+    userId: me?.id ?? null,
+    isAdmin: me?.role === "admin",
+    tree,
+    bytes,
+    say,
+  });
+  const templateAt = templates.applied.length ? templates.fieldAt : undefined;
+
   // Abertura: info uma vez, estrutura por job quando ainda não existe.
   useEffect(() => {
     let live = true;
@@ -151,6 +178,11 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
     setRegions([]);
     setFindings(null);
     setProfile(null);
+    setMarks([]);
+    setHv(-1);
+    setRepeatState(null);
+    repeatHandle.current?.cancel();
+    repeatHandle.current = null;
     setNode(null);
     setPath([]);
     setHits([]);
@@ -190,6 +222,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
       live = false;
       indexHandle.current?.detach();
       searchHandle.current?.cancel();
+      repeatHandle.current?.cancel();
     };
   }, [evidenceId, reload]);
 
@@ -204,7 +237,10 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
       .then((list) => live && setFindings(list))
       .catch((err) => live && setFailure(toHexError(err)));
     const stats = fileStats(evidenceId);
-    stats.promise.then((res) => live && setProfile({ values: res.entropy, block: res.block })).catch(() => undefined);
+    stats.promise.then((res) => live && setProfile(res)).catch(() => undefined);
+    listAnnotations(evidenceId)
+      .then((list) => live && setMarks(list.filter((m) => !m.deleted)))
+      .catch(() => undefined);
     tree
       .loadPage(null, 0)
       .then(async () => {
@@ -243,6 +279,11 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
   const resolveAt = useCallback(
     async (offset: number, reveal = true) => {
       if (!tree) return;
+      const own = templates.leafAt(offset);
+      if (own) {
+        applyNode(own, pathOf(tree, own), reveal);
+        return;
+      }
       const field = overlay?.fieldAt(offset) ?? null;
       const known = field ? tree.nodes.get(field.id) : undefined;
       if (known && field) {
@@ -264,7 +305,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
         if (nodeAbort.current === ctrl) setNodeLoading(false);
       }
     },
-    [tree, overlay, evidenceId, applyNode],
+    [tree, overlay, evidenceId, applyNode, templates.leafAt],
   );
 
   const select = useCallback(
@@ -295,12 +336,12 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
         tree.remember(opts.node);
         applyNode(opts.node, pathOf(tree, opts.node), !opts.live);
       } else if (opts.live) {
-        const field = overlay?.fieldAt(at);
+        const field = templates.fieldAt(at) ?? overlay?.fieldAt(at);
         const known = field && tree ? tree.nodes.get(field.id) : undefined;
         if (known && field) applyNode(known, field.path, false);
       } else void resolveAt(at);
     },
-    [size, scrollTo, tree, overlay, applyNode, resolveAt],
+    [size, scrollTo, tree, overlay, applyNode, resolveAt, templates.fieldAt],
   );
 
   const initialKey = initial ? `${evidenceId}:${initial.offset}:${initial.length}` : null;
@@ -539,7 +580,74 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
     select(target.start, target.start + target.length - 1);
   }, [regions, cur, select, say]);
 
-  const later = useCallback(() => say("Esta função entra na etapa seguinte"), [say]);
+  const [proofKey, setProofKey] = useState(0);
+  const openTab = useCallback((next: DockTab) => {
+    if (next === "tpl") setLayout((l) => (l.hd < 330 && window.innerHeight > 800 ? { ...l, hd: 340 } : l));
+    setTab(next);
+  }, []);
+
+  const mark = useCallback(() => {
+    openTab("mrk");
+    window.setTimeout(() => rootRef.current?.querySelector<HTMLInputElement>("[aria-label='Título da marcação']")?.focus(), 0);
+  }, [openTab]);
+
+  const proof = useCallback(() => {
+    setProofKey((k) => k + 1);
+    openTab("prv");
+  }, [openTab]);
+
+  const createField = useCallback(() => {
+    if (!ready) return say("A estrutura ainda está em preparação");
+    openTab("tpl");
+    void templates.fieldFromSelection(sel).then(() =>
+      window.setTimeout(() => {
+        const inputs = rootRef.current?.querySelectorAll<HTMLInputElement>(".tpl [data-k=id]");
+        inputs?.[inputs.length - 1]?.select();
+      }, 0),
+    );
+  }, [ready, sel, templates, openTab, say]);
+
+  const addMark = useCallback(
+    async (title: string, nature: Nature) => {
+      try {
+        const row = await createAnnotation(evidenceId, { ranges: [[sel[0], sel[1] - sel[0] + 1]], title, nature });
+        setMarks((list) => [...list.filter((m) => m.thread_id !== row.thread_id), row]);
+        return true;
+      } catch (err) {
+        say(toHexError(err).message);
+        return false;
+      }
+    },
+    [evidenceId, sel, say],
+  );
+
+  const removeMark = useCallback(
+    async (m: Annotation) => {
+      try {
+        await deleteAnnotation(evidenceId, m.thread_id, m.revision);
+        setMarks((list) => list.filter((x) => x.thread_id !== m.thread_id));
+      } catch (err) {
+        say(toHexError(err).message);
+      }
+    },
+    [evidenceId, say],
+  );
+
+  // Repetições: um job por arquivo, só quando a aba (ou a linha do tempo) pede.
+  useEffect(() => {
+    if (!ready || repeatState || (tab !== "rep" && tab !== "tmp")) return;
+    setRepeatState({ result: null, error: "", progress: 0 });
+    const handle = structuralRepeats(evidenceId, (job) =>
+      setRepeatState((st) => (st && !st.result ? { ...st, progress: job.progress } : st)),
+    );
+    repeatHandle.current = handle;
+    handle.promise
+      .then((result) => setRepeatState({ result, error: "", progress: null }))
+      .catch((err) => {
+        const e = toHexError(err);
+        setRepeatState(e.status === 499 ? null : { result: null, error: e.message, progress: null });
+      });
+  }, [ready, tab, repeatState, evidenceId]);
 
   // Atalhos. Letras e setas não agem enquanto se digita.
   useEffect(() => {
@@ -589,7 +697,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
       }
       if (k === "b") {
         e.preventDefault();
-        later();
+        mark();
       }
       if (k === "c") void copyRef();
       if (k === "n") void nextField();
@@ -597,7 +705,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cols, cur, size, select, step, jumpHistory, copyRef, nextField, nextUnknown, later]);
+  }, [cols, cur, size, select, step, jumpHistory, copyRef, nextField, nextUnknown, mark]);
 
   const onCols = useCallback(
     (n: number) => {
@@ -637,7 +745,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
   };
 
   // Derivados para a tela.
-  const field = overlay?.fieldAt(cur) ?? null;
+  const field = templates.fieldAt(cur) ?? overlay?.fieldAt(cur) ?? null;
   void version;
   const inspectBytes = bytes ? bytes.slice(cur, 8) : null;
   const digits = offsetDigits(size);
@@ -659,6 +767,70 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
     return out;
   }, [tree, tree?.version, regions]);
 
+  const gridMarks = useMemo(
+    () => marks.flatMap((m) => m.ranges.map(([a, len]) => ({ a, b: a + len - 1 }))),
+    [marks],
+  );
+  const fieldAtAny = useCallback((o: number) => templates.fieldAt(o) ?? overlay?.fieldAt(o) ?? null, [templates.fieldAt, overlay]);
+  const rangeSelect = useCallback(
+    (a: number, b: number) => {
+      select(a, b);
+      scrollTo(a, true);
+    },
+    [select, scrollTo],
+  );
+  let pane: React.ReactNode = null;
+  if (info && bytes) {
+    if (tab === "tpl") pane = <TemplateTab t={templates} bytes={bytes} version={version} size={size} selStart={sel[0]} />;
+    else if (tab === "tmp")
+      pane = (
+        <TimelineTab evidenceId={evidenceId} sel={sel} repeats={repeatState?.result ?? null} onPick={(id, o) => void pickById(id, o)} />
+      );
+    else if (tab === "ent") pane = <EntropyTab profile={profile} regions={regions} onPick={rangeSelect} />;
+    else if (tab === "hst")
+      pane = <HistogramTab evidenceId={evidenceId} profile={profile} sel={sel} hv={hv} onHv={(v) => setHv((cur) => (cur === v ? -1 : v))} />;
+    else if (tab === "rep")
+      pane = (
+        <RepeatsTab
+          result={repeatState?.result ?? null}
+          error={repeatState?.error ?? ""}
+          progress={repeatState?.progress ?? null}
+          bytes={bytes}
+          version={version}
+          onRange={rangeSelect}
+        />
+      );
+    else if (tab === "cmp") pane = <CompareTab evidenceId={evidenceId} name={info.filename} evidences={evidences} onRange={rangeSelect} />;
+    else if (tab === "mrk")
+      pane = (
+        <MarksTab
+          marks={marks}
+          sel={sel}
+          readOnly={!!info.case_closed}
+          defaultTitle={node?.label ?? ""}
+          onAdd={addMark}
+          onRemove={(m) => void removeMark(m)}
+          onRange={rangeSelect}
+        />
+      );
+    else if (tab === "prv")
+      pane = (
+        <ProofTab
+          key={proofKey}
+          info={info}
+          sel={sel}
+          bytes={bytes}
+          overlay={overlay}
+          version={version}
+          fieldAt={fieldAtAny}
+          template={
+            templates.active ? { id: templates.active.id, name: templates.active.name, approved: templates.active.status === "approved" } : null
+          }
+          readOnly={!!info.case_closed}
+          say={say}
+        />
+      );
+  }
   const nodeRanges = node?.ranges ?? [];
   const dockHits: DockHit[] = hits.map((h) => ({ offset: h.offset, length: h.length, path: h.path }));
   const repeats = ready ? Number((info?.summary as { repeats?: number } | undefined)?.repeats ?? 0) : null;
@@ -733,6 +905,24 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
     );
   }
 
+  const appliedRoot = templates.applied.find((x) => x.parent_id == null);
+  const templateBanner =
+    templates.active && appliedRoot ? (
+      <div className="hx-tb" role="status">
+        <span>
+          Template <b>{templates.active.name}</b> aplicado em {hx(appliedRoot.ranges[0]?.[0] ?? 0, 5)}
+          {templates.active.status !== "approved" ? (
+            <>
+              . <b>Não aprovado</b>: a marca aparece em toda saída
+            </>
+          ) : null}
+        </span>
+        <button type="button" className="b" onClick={() => void templates.apply(null)}>
+          Desligar
+        </button>
+      </div>
+    ) : null;
+
   const style = { "--wl": `${layout.wl}px`, "--wr": `${layout.wr}px`, "--hd": `${layout.hd}px` } as React.CSSProperties;
   const blocked = failure?.kind === "changed" || (phase === "failed" && !info);
 
@@ -769,9 +959,18 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
         cols={cols}
         onCols={onCols}
         templateLabel={`Automático (${formatLabel})`}
-        onCreateField={later}
-        onMark={later}
-        onProof={later}
+        templates={templates.templates.map((x) => ({
+          id: x.id,
+          label: x.status === "approved" ? x.name : `${x.name} · ${STATUS_TEXT[x.status].toLowerCase()}`,
+        }))}
+        templateId={templates.activeId}
+        onTemplate={(id) => {
+          void templates.apply(id);
+          if (id) templates.setEditingId(id);
+        }}
+        onCreateField={createField}
+        onMark={mark}
+        onProof={proof}
         onCopyRef={() => void copyRef()}
         readOnlyCase={!!info?.case_closed}
       />
@@ -811,6 +1010,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
                   <span className="mut">{ready ? "Nenhum campo" : "Estrutura em preparação"}</span>
                 )}
               </div>
+              {templateBanner}
               <HexGrid
                 size={size}
                 cols={cols}
@@ -824,8 +1024,9 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
                 anchor={anchorOf}
                 nodeRanges={nodeRanges}
                 hasHit={hasHit}
-                marks={[]}
-                hv={-1}
+                marks={gridMarks}
+                hv={hv}
+                templateAt={templateAt}
                 colorMode={colorMode}
                 onSelect={(a, b, opts) => select(a, b, { ...opts, cur: opts.extend ? Math.min(a, b) : a })}
                 onDragEnd={() => {
@@ -845,10 +1046,10 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
                   visibleRows={rowsVisible}
                   cur={cur}
                   structure={structure}
-                  entropy={profile}
+                  entropy={profile ? { values: profile.entropy, block: profile.block } : null}
                   findings={(findings ?? []).map((f) => [f.ranges[0]?.[0] ?? f.anchor, f.ranges[0]?.[1] ?? 1] as [number, number])}
                   hits={hits.map((h) => [h.offset, h.length] as [number, number])}
-                  marks={[]}
+                  marks={gridMarks.map((m) => [m.a, m.b - m.a + 1] as [number, number])}
                   onJump={(o) => scrollTo(o, true)}
                 />
               </HexGrid>
@@ -869,10 +1070,10 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
           <div className="hx-sd" onPointerDown={splitter("hd")} />
           <HexDock
             tab={tab}
-            onTab={setTab}
+            onTab={openTab}
             findings={ready ? findings : null}
             preparing={!ready}
-            repeats={repeats}
+            repeats={repeatState?.result ? repeatState.result.repeats.length + repeatState.result.periodic.length : repeats}
             hits={dockHits}
             searchQuery={query}
             onFinding={(f) => {
@@ -880,7 +1081,10 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
               select(start, start + Math.max(1, length) - 1);
             }}
             onHit={(i) => step(i, true)}
-            pathAt={(o) => overlay?.fieldAt(o)?.path ?? null}
+            pathAt={(o) => (templateAt?.(o) ?? overlay?.fieldAt(o))?.path ?? null}
+            templates={templates.templates.length}
+            marks={marks.length}
+            pane={pane}
           />
         </>
       ) : null}

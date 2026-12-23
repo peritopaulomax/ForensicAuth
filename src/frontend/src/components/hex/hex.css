@@ -706,6 +706,127 @@
   font-size: 14px;
 }
 
+/* Templates, gráficos e quadro de prova (protótipo, linhas 68 a 76) */
+.hexwb .hx-tb {
+  padding: 5px 10px;
+  background: light-dark(#ffe9bf, #4a340a);
+  font-size: 13px;
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.hexwb .hx-tb .b {
+  height: 26px;
+}
+.hexwb .tpl {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 18px;
+}
+.hexwb .tl button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--ln);
+  background: var(--pn2);
+  border-radius: 7px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  color: inherit;
+}
+.hexwb .tl .on {
+  border-color: var(--ac);
+  box-shadow: inset 0 0 0 1px var(--ac);
+}
+.hexwb .tl span {
+  display: block;
+  font-size: 13px;
+  color: var(--mut);
+}
+.hexwb .tpl td {
+  vertical-align: middle;
+}
+.hexwb .tpl td input,
+.hexwb .tpl td select {
+  height: 28px;
+  width: 100%;
+}
+.hexwb .stp {
+  display: flex;
+  gap: 4px;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.hexwb .stp span {
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: var(--pn2);
+  color: var(--mut);
+}
+.hexwb .stp .on {
+  background: var(--ac);
+  color: light-dark(#fff, #06121f);
+  font-weight: 600;
+}
+@media (max-width: 700px) {
+  .hexwb .tpl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.hexwb canvas.ch {
+  width: 100%;
+  height: 120px;
+  display: block;
+  cursor: crosshair;
+}
+.hexwb .duo {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 14px;
+}
+.hexwb .duo pre {
+  margin: 4px 0;
+  font: 13px/1.5 var(--mono);
+  overflow-x: auto;
+}
+.hexwb .df td {
+  color: var(--red);
+  font-weight: 600;
+}
+.hexwb .df td:first-child {
+  color: inherit;
+}
+.hexwb #fig {
+  background: #fff;
+  color: #14213a;
+  padding: 14px;
+  border: 1px solid var(--ln);
+  max-width: 760px;
+  color-scheme: light;
+}
+.hexwb #fig .row {
+  position: static;
+  padding: 0;
+  font-size: 13px;
+}
+.hexwb #fig .off {
+  color: #54637a;
+}
+.hexwb #figs {
+  overflow-x: auto;
+}
+.hexwb #fig ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  font-size: 13px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hexwb *,
   .hexwb *::before,

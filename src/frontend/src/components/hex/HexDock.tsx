@@ -21,9 +21,11 @@ interface Props {
   onFinding: (finding: Finding) => void;
   onHit: (index: number) => void;
   pathAt: (offset: number) => PathItem[] | null;
+  templates: number;
+  marks: number;
+  /** Conteúdo da aba ativa, quando não é Achados nem Busca. */
+  pane: React.ReactNode;
 }
-
-const NEXT_STAGE = "Esta aba entra na etapa seguinte, depois da revisão das capturas de grade, árvore e inspetor.";
 
 function FindingsTab({
   findings,
@@ -108,13 +110,13 @@ function SearchTab({ hits, onHit, pathAt }: Pick<Props, "hits" | "onHit" | "path
 export default function HexDock(p: Props) {
   const tabs: [DockTab, string][] = [
     ["ach", p.findings ? `Achados ${p.findings.length}` : "Achados"],
-    ["tpl", "Templates"],
+    ["tpl", `Templates ${p.templates}`],
     ["tmp", "Linha do tempo"],
     ["ent", "Entropia"],
     ["hst", "Histograma"],
     ["rep", p.repeats == null ? "Repetições" : `Repetições ${p.repeats}`],
     ["cmp", "Comparação"],
-    ["mrk", "Marcações"],
+    ["mrk", `Marcações ${p.marks}`],
     ["bus", `Busca ${p.hits.length}`],
     ["prv", "Quadro de prova"],
   ];
@@ -137,7 +139,7 @@ export default function HexDock(p: Props) {
       <div className="hx-body">
         {p.tab === "ach" ? <FindingsTab findings={p.findings} preparing={p.preparing} onFinding={p.onFinding} /> : null}
         {p.tab === "bus" ? <SearchTab hits={p.hits} onHit={p.onHit} pathAt={p.pathAt} /> : null}
-        {p.tab !== "ach" && p.tab !== "bus" ? <span className="mut">{NEXT_STAGE}</span> : null}
+        {p.tab !== "ach" && p.tab !== "bus" ? p.pane : null}
       </div>
     </div>
   );
