@@ -368,3 +368,40 @@ class TestJpegStructureMatrixExport:
         path.write_text(json.dumps(matrix_payload, ensure_ascii=False), encoding="utf-8")
         loaded = json.loads(path.read_text(encoding="utf-8"))
         assert loaded["legend"]["R1"] == "ref.jpg"
+
+
+def _jpeg_bytes(tmp_path) -> bytes:
+    path = tmp_path / "base.jpg"
+    Image.new("RGB", (16, 16), (10, 120, 200)).save(path, "JPEG", quality=80)
+    return path.read_bytes()
+
+
+def test_marker_byte_length_tiles_the_file(tmp_path):
+    """O painel hexadecimal seleciona [offset, offset + byte_length) de cada marcador."""
+    data = _jpeg_bytes(tmp_path)
+    path = tmp_path / "a.jpg"
+    path.write_bytes(data)
+    markers = dump_jpeg_structure(str(path))["markers"]
+    assert markers
+    pos = 0
+    for m in markers:
+        assert m["offset"] == pos, m
+        chunk = data[m["offset"] : m["offset"] + m["byte_length"]]
+        if m["name"] != "ENTROPY":
+            assert chunk[:1] == b"\xff" and chunk[-1:] != b"" and len(chunk) == m["byte_length"]
+        pos = m["offset"] + m["byte_length"]
+    assert pos == len(data)
+
+
+def test_marker_byte_length_counts_fill_bytes(tmp_path):
+    data = bytearray(_jpeg_bytes(tmp_path))
+    # bytes de preenchimento 0xFF antes do segundo marcador
+    data[2:2] = b"\xff\xff\xff"
+    path = tmp_path / "fill.jpg"
+    path.write_bytes(bytes(data))
+    markers = dump_jpeg_structure(str(path))["markers"]
+    second = markers[1]
+    assert second["offset"] == 2
+    seg_len = int.from_bytes(data[7:9], "big")
+    assert second["byte_length"] == 3 + 2 + seg_len
+    assert markers[2]["offset"] == second["offset"] + second["byte_length"]

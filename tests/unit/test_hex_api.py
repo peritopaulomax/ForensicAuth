@@ -266,3 +266,55 @@ def test_proof_marks_unapproved_template(client, db_session, sample_case, test_u
     assert proof["template"] == "ogg (NÃO APROVADO)"
     assert "template: ogg (NÃO APROVADO)" in proof["text"]
     assert template["sha256"] in proof["template_version"]
+
+
+def _as_derivative(db_session, evidence, parent):
+    evidence.extra_metadata = {**(evidence.extra_metadata or {}), "origin": "derived", "parent_evidence_id": str(parent.id)}
+    db_session.commit()
+    return evidence
+
+
+def test_derivative_gets_same_acl_and_hash_check_as_original(
+    client, db_session, sample_case, test_user, auth_headers
+):
+    from services.evidence_classification import is_derived
+
+    parent = _upload(db_session, sample_case, test_user)
+    other_file = Path(__file__).resolve().parents[1] / "fixtures" / "hex" / "gravacao_integra.opus"
+    derived = _as_derivative(db_session, _upload(db_session, sample_case, test_user, other_file), parent)
+    assert is_derived(derived)
+    listed = client.get(f"/api/v1/cases/{sample_case.id}/derivatives", headers=auth_headers).json()
+    assert str(derived.id) in {item["id"] for item in listed}
+
+    info = client.get(f"/api/v1/hex-inspector/{derived.id}/info", headers=auth_headers)
+    assert info.status_code == 200 and info.json()["sha256"] == derived.sha256
+    first = client.get(f"/api/v1/hex-inspector/{derived.id}/bytes", params={"offset": 0, "length": 4}, headers=auth_headers)
+    assert first.status_code == 200 and first.content == b"OggS"
+
+    other = User(
+        id=uuid.uuid4(),
+        username="perito03",
+        email="perito03@pf.gov.br",
+        hashed_password=test_user.hashed_password,
+        role="perito",
+        is_active=True,
+        password_set=True,
+    )
+    db_session.add(other)
+    db_session.commit()
+    from app.config import get_settings
+    from jose import jwt
+
+    settings = get_settings()
+    token = jwt.encode({"sub": str(other.id), "role": other.role, "type": "access"}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    for path in ("info", "bytes"):
+        denied = client.get(f"/api/v1/hex-inspector/{derived.id}/{path}", headers={"Authorization": f"Bearer {token}"})
+        assert denied.status_code == 404, path
+
+    target = Path(derived.file_path)
+    data = bytearray(target.read_bytes())
+    data[5000] ^= 0xFF
+    target.write_bytes(bytes(data))
+    changed = client.post(f"/api/v1/hex-inspector/{derived.id}/index", headers=auth_headers)
+    assert changed.status_code == 409
+    assert changed.headers["x-hex-reason"] == "file_changed"

@@ -141,6 +141,7 @@ def _scan_markers_from_bytes(
         offset: int,
         code: int,
         segment_length: int | None,
+        byte_length: int,
         payload: bytes | None = None,
         identifier: str | None = None,
         note: str | None = None,
@@ -153,6 +154,7 @@ def _scan_markers_from_bytes(
             "name": name,
             "display_name": _marker_display_name(name, identifier),
             "segment_length": segment_length,
+            "byte_length": byte_length,
         }
         if identifier:
             entry["identifier"] = identifier
@@ -173,7 +175,7 @@ def _scan_markers_from_bytes(
 
         markers.append(entry)
 
-    append_marker(offset=0, code=0xD8, segment_length=2)
+    append_marker(offset=0, code=0xD8, segment_length=2, byte_length=2)
 
     scan_index = 0
     while i < len(data):
@@ -193,7 +195,12 @@ def _scan_markers_from_bytes(
             continue
 
         if _is_standalone_marker(code):
-            append_marker(offset=marker_offset, code=code, segment_length=2 if code in (0xD8, 0xD9) else None)
+            append_marker(
+                offset=marker_offset,
+                code=code,
+                segment_length=2 if code in (0xD8, 0xD9) else None,
+                byte_length=i + 1 - marker_offset,
+            )
             i += 1
             if code == 0xD9:
                 break
@@ -219,6 +226,7 @@ def _scan_markers_from_bytes(
             offset=marker_offset,
             code=code,
             segment_length=seg_len,
+            byte_length=min(len(data), i + 1 + seg_len) - marker_offset,
             payload=payload,
             identifier=identifier,
             note=note,
@@ -238,6 +246,7 @@ def _scan_markers_from_bytes(
                         "name": "ENTROPY",
                         "display_name": "ENTROPY",
                         "segment_length": next_pos - entropy_start,
+                        "byte_length": next_pos - entropy_start,
                         "note": "dados de imagem codificados",
                     }
                 )
