@@ -12,9 +12,11 @@ from core.metadata.jpeg_markers import (
     _collapse_rst_markers,
     _is_rst_marker_name,
     _is_standalone_marker,
+    _jpeg_coverage,
     _marker_name,
     _read_segment_length,
     _skip_entropy_data,
+    mapped_file,
 )
 
 JPEG_EXTENSIONS = frozenset({".jpg", ".jpeg", ".jfif"})
@@ -277,26 +279,32 @@ def dump_jpeg_structure(path: str) -> dict[str, Any]:
         return {"available": False, "reason": "Arquivo não é JPEG", "markers": []}
 
     try:
-        data = Path(path).read_bytes()
+        ctx = mapped_file(path)
+        data = ctx.__enter__()
     except OSError as exc:
         return {"available": False, "reason": str(exc), "markers": []}
 
-    if len(data) < 2 or data[0:2] != b"\xff\xd8":
-        return {"available": False, "reason": "Arquivo não inicia com SOI (FFD8)", "markers": []}
+    try:
+        if len(data) < 2 or data[0:2] != b"\xff\xd8":
+            return {"available": False, "reason": "Arquivo não inicia com SOI (FFD8)", "markers": []}
 
-    markers = _scan_markers_from_bytes(data, include_entropy=True)
-    comparison_markers = [m for m in markers if m["name"] != "ENTROPY"]
+        markers = _scan_markers_from_bytes(data, include_entropy=True)
+        comparison_markers = [m for m in markers if m["name"] != "ENTROPY"]
+        extra = _jpeg_coverage(data, markers)
 
-    return {
-        "available": True,
-        "path": path,
-        "filename": Path(path).name,
-        "marker_count": len(markers),
-        "comparison_marker_count": len(comparison_markers),
-        "markers": markers,
-        "comparison_markers": comparison_markers,
-        "summary": " → ".join(
-            _marker_label(m) + ("+" if m.get("has_thumbnail") else "")
-            for m in comparison_markers
-        ),
-    }
+        return {
+            "available": True,
+            "path": path,
+            "filename": Path(path).name,
+            "marker_count": len(markers),
+            "comparison_marker_count": len(comparison_markers),
+            "markers": markers,
+            "comparison_markers": comparison_markers,
+            "summary": " → ".join(
+                _marker_label(m) + ("+" if m.get("has_thumbnail") else "")
+                for m in comparison_markers
+            ),
+            **extra,
+        }
+    finally:
+        ctx.__exit__(None, None, None)

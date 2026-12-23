@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import mmap
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 # ITU-T T.81 / ISO/IEC 10918-1
 MARKER_NAMES: dict[int, str] = {
@@ -150,6 +152,104 @@ def _skip_entropy_data(data: bytes, pos: int) -> int:
     return len(data)
 
 
+@contextmanager
+def mapped_file(path: str) -> Iterator[mmap.mmap | bytes]:
+    handle = open(path, "rb")
+    try:
+        size = Path(path).stat().st_size
+        if size == 0:
+            yield b""
+            return
+        mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            yield mm
+        finally:
+            mm.close()
+    finally:
+        handle.close()
+
+
+def _jpeg_coverage(data: Any, markers: list[dict[str, Any]]) -> dict[str, Any]:
+    size = len(data)
+    regions: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
+    eoi = next((m for m in reversed(markers) if m.get("name") == "EOI"), None)
+    recognized_end = size
+    trailing = 0
+    if eoi is not None:
+        eoi_end = int(eoi["offset"]) + 2
+        if eoi_end < size:
+            trailing = size - eoi_end
+            recognized_end = eoi_end
+            regions.append({"start": 0, "length": eoi_end, "kind": "jpeg", "status": "recognized"})
+            regions.append({"start": eoi_end, "length": trailing, "kind": "trailing", "status": "unrecognized"})
+            findings.append(
+                {
+                    "code": "JPEG_TRAILING",
+                    "severity": "medium",
+                    "nature": "fact",
+                    "ranges": [[eoi_end, trailing]],
+                    "message": f"{trailing} bytes após o primeiro EOI",
+                    "possible_causes": ["MPF", "foto com movimento", "dados de fabricante", "dados anexados"],
+                    "validated": True,
+                }
+            )
+        else:
+            regions.append({"start": 0, "length": size, "kind": "jpeg", "status": "recognized"})
+    elif size:
+        regions.append({"start": 0, "length": size, "kind": "jpeg", "status": "recognized"})
+    # Bytes between markers that are not 0xFF fill are recorded apart from the marker list.
+    cursor = 0
+    gaps: list[dict[str, Any]] = []
+    ordered = sorted(markers, key=lambda item: int(item.get("offset", 0)))
+    for marker in ordered:
+        offset = int(marker.get("offset", 0))
+        if offset > cursor:
+            gap = data[cursor:offset]
+            if any(byte != 0xFF for byte in gap):
+                gaps.append({"start": cursor, "length": offset - cursor})
+        length = marker.get("segment_length")
+        if marker.get("name") == "EOI":
+            cursor = max(cursor, offset + 2)
+        elif isinstance(length, int) and marker.get("name") != "ENTROPY":
+            # segment_length excludes the 2-byte marker for sized segments in this scanner
+            cursor = max(cursor, offset + 2 + (length if marker.get("name") not in {"SOI"} else 0))
+            if marker.get("name") == "SOI":
+                cursor = max(cursor, offset + 2)
+        elif marker.get("name") == "ENTROPY" and isinstance(length, int):
+            cursor = max(cursor, offset + length)
+        else:
+            cursor = max(cursor, offset + 2)
+    if gaps:
+        findings.append(
+            {
+                "code": "JPEG_GAP",
+                "severity": "medium",
+                "nature": "fact",
+                "ranges": [[g["start"], g["length"]] for g in gaps],
+                "message": f"{len(gaps)} intervalo(s) com bytes não reconhecidos entre marcadores",
+                "possible_causes": ["preenchimento", "inserção", "corrupção"],
+                "validated": True,
+            }
+        )
+    scanned = sum(r["length"] for r in regions) if regions else 0
+    unrecognized = trailing + sum(g["length"] for g in gaps)
+    return {
+        "trailing_bytes_after_eoi": trailing,
+        "coverage": {
+            "scanned_bytes": size,
+            "recognized_bytes": max(0, size - unrecognized),
+            "unrecognized_bytes": unrecognized,
+            "complete": True,
+            "stop_reason": None,
+        },
+        "regions": regions,
+        "findings_v2": findings,
+        "schema_version": 2,
+        "parser_version": "2.0.0",
+    }
+
+
 def scan_jpeg_marker_sequence(path: str) -> dict[str, Any]:
     """
     Lista marcadores JPEG na ordem do bitstream.
@@ -157,10 +257,18 @@ def scan_jpeg_marker_sequence(path: str) -> dict[str, Any]:
     Retorna offset, código (hex), nome, tamanho do segmento e identificador APP quando aplicável.
     """
     try:
-        data = Path(path).read_bytes()
+        ctx = mapped_file(path)
+        data = ctx.__enter__()
     except OSError as exc:
         return {"available": False, "reason": str(exc), "markers": []}
 
+    try:
+        return _scan_jpeg_mapped(data)
+    finally:
+        ctx.__exit__(None, None, None)
+
+
+def _scan_jpeg_mapped(data: Any) -> dict[str, Any]:
     if len(data) < 2 or data[0:2] != b"\xff\xd8":
         return {"available": False, "reason": "Arquivo não inicia com SOI (FFD8)", "markers": []}
 
@@ -268,12 +376,14 @@ def scan_jpeg_marker_sequence(path: str) -> dict[str, Any]:
             in_scan = False
 
     markers = _collapse_rst_markers(markers)
+    extra = _jpeg_coverage(data, markers)
 
     return {
         "available": True,
         "marker_count": len(markers),
         "markers": markers,
         "summary": _marker_sequence_summary(markers),
+        **extra,
     }
 
 

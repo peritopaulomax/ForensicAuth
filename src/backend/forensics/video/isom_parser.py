@@ -554,7 +554,6 @@ def build_metadata(graph: nx.DiGraph, file_path: str) -> Dict[str, Any]:
 
     return {
         "file_name": Path(file_path).name,
-        "file_path": str(file_path),
         "file_size": os.path.getsize(file_path),
         "box_count": graph.number_of_nodes(),
         "edge_count": graph.number_of_edges(),
@@ -607,6 +606,92 @@ def _metadata_as_text(metadata: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+PARSER_VERSION = "2.0.0"
+SCHEMA_VERSION = 2
+
+
+def analyze_isobmff_coverage(file_path: str, graph: nx.DiGraph) -> Dict[str, Any]:
+    file_size = os.path.getsize(file_path)
+    regions: List[Dict[str, Any]] = []
+    findings: List[Dict[str, Any]] = []
+    recognized = 0
+    with open(file_path, "rb") as file_obj:
+        offset = 0
+        while offset < file_size:
+            file_obj.seek(offset)
+            header = _read_box_header(file_obj, file_size)
+            if header is None:
+                length = file_size - offset
+                kind = "trailing" if regions else "unrecognized"
+                regions.append({"start": offset, "length": length, "kind": kind, "status": "unrecognized"})
+                findings.append(
+                    {
+                        "code": "BMFF_TRAILING" if kind == "trailing" else "BMFF_UNRECOGNIZED",
+                        "severity": "high",
+                        "nature": "fact",
+                        "ranges": [[offset, length]],
+                        "message": f"{length} bytes não reconhecidos a partir de {offset}",
+                        "possible_causes": ["dados anexados", "cabeçalho inválido", "corrupção"],
+                        "validated": True,
+                    }
+                )
+                break
+            declared = int(header["size"])
+            start = int(header["offset"])
+            end = int(header["end"])
+            if start + declared > file_size:
+                findings.append(
+                    {
+                        "code": "BMFF_OVERSIZE",
+                        "severity": "high",
+                        "nature": "fact",
+                        "ranges": [[start, file_size - start]],
+                        "message": f"Caixa {header['type']} em {start} declara tamanho maior que o arquivo ({declared} > {file_size})",
+                        "possible_causes": ["tamanho corrompido", "arquivo truncado"],
+                        "validated": True,
+                    }
+                )
+            span = max(0, end - start)
+            regions.append({"start": start, "length": span, "kind": "box", "status": "recognized"})
+            recognized += span
+            if end <= start:
+                break
+            offset = end
+    for node_id, data in graph.nodes(data=True):
+        parent_end = None
+        preds = list(graph.predecessors(node_id))
+        if preds:
+            parent_end = int(graph.nodes[preds[0]].get("end", 0))
+            child_end = int(data.get("offset", 0)) + int(data.get("size", 0))
+            if parent_end and child_end > parent_end:
+                findings.append(
+                    {
+                        "code": "BMFF_CHILD_OVERFLOW",
+                        "severity": "medium",
+                        "nature": "fact",
+                        "ranges": [[int(data.get("offset", 0)), int(data.get("size", 0))]],
+                        "message": f"Caixa filha {data.get('type')} ultrapassa a caixa mãe",
+                        "possible_causes": ["tamanho inconsistente"],
+                        "validated": True,
+                    }
+                )
+    scanned = sum(item["length"] for item in regions)
+    unrecognized = sum(item["length"] for item in regions if item["status"] != "recognized")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "parser_version": PARSER_VERSION,
+        "coverage": {
+            "scanned_bytes": scanned,
+            "recognized_bytes": recognized,
+            "unrecognized_bytes": unrecognized,
+            "complete": scanned == file_size,
+            "stop_reason": None if scanned == file_size else "varredura incompleta",
+        },
+        "regions": regions,
+        "findings_v2": findings,
+    }
+
+
 def run_isomedia_parser(video_path: str, out_dir: Path, reporter: ProgressFn = None) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     if reporter:
@@ -635,6 +720,16 @@ def run_isomedia_parser(video_path: str, out_dir: Path, reporter: ProgressFn = N
     metadata_txt_path = out_dir / "isom_metadata.txt"
     udta_json_path = out_dir / "udta_atoms.json"
     meta_atoms_json_path = out_dir / "meta_atoms.json"
+    structure_report_path = out_dir / "isom_structure_report.json"
+    coverage = analyze_isobmff_coverage(video_path, graph)
+    structure_report = {
+        "schema_version": coverage["schema_version"],
+        "parser_version": coverage["parser_version"],
+        "tree": tree,
+        "coverage": coverage["coverage"],
+        "regions": coverage["regions"],
+        "findings_v2": coverage["findings_v2"],
+    }
 
     with open(graph_path, "w", encoding="utf-8") as f:
         json.dump(json_graph.node_link_data(graph), f, ensure_ascii=False, indent=2)
@@ -644,6 +739,7 @@ def run_isomedia_parser(video_path: str, out_dir: Path, reporter: ProgressFn = N
     metadata_txt_path.write_text(_metadata_as_text(metadata), encoding="utf-8")
     udta_json_path.write_text(json.dumps(udta_atoms, ensure_ascii=False, indent=2), encoding="utf-8")
     meta_atoms_json_path.write_text(json.dumps(meta_atoms, ensure_ascii=False, indent=2), encoding="utf-8")
+    structure_report_path.write_text(json.dumps(structure_report, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if reporter:
         reporter(84, "Parser ISO BMFF concluido")
@@ -663,5 +759,11 @@ def run_isomedia_parser(video_path: str, out_dir: Path, reporter: ProgressFn = N
         "isom_metadata_txt_path": str(metadata_txt_path),
         "isom_udta_json_path": str(udta_json_path),
         "isom_meta_atoms_json_path": str(meta_atoms_json_path),
+        "isom_structure_report_json_path": str(structure_report_path),
         "metadata_report_path": str(metadata_txt_path),
+        "coverage": coverage["coverage"],
+        "regions": coverage["regions"],
+        "findings_v2": coverage["findings_v2"],
+        "schema_version": SCHEMA_VERSION,
+        "parser_version": PARSER_VERSION,
     }

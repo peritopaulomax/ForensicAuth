@@ -61,6 +61,7 @@ _BASE_ARTIFACT_MAPPINGS: list[tuple[str, str]] = [
     ("similarity_json_path", "similarity_matrices.json"),
     ("isom_structure_graph_path", "isom_structure_graph.json"),
     ("isom_tree_json_path", "isom_tree.json"),
+    ("isom_structure_report_json_path", "isom_structure_report.json"),
     ("isom_tree_txt_path", "isom_tree.txt"),
     ("isom_metadata_json_path", "isom_metadata.json"),
     ("isom_metadata_txt_path", "isom_metadata.txt"),

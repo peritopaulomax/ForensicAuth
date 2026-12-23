@@ -69,7 +69,7 @@ REPRODUCIBILITY_REGISTRY: dict[str, dict[str, Any]] = {
     "pdf_forensic_extract": {"mode": "directory_manifest", "profile": "strict"},
     "pdf_inspector": {"mode": "directory_manifest", "profile": "strict"},
 
-    "isomedia_parser": {"primary": "isom_tree.json", "profile": "strict"},
+    "isomedia_parser": {"primary": "isom_structure_report.json", "profile": "strict"},
     "isomedia_compare": {"primary": "similarity_matrices.json", "profile": "strict"},
     "videofact": {"primary": "videofact_report.json", "profile": "gpu_ml"},
     "stil_video_detection": {"primary": "stil_report.json", "profile": "gpu_ml"},

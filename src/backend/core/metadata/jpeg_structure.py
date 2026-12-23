@@ -119,4 +119,10 @@ def read_jpeg_structure(path: str) -> dict[str, Any]:
         "marker_count": marker_scan.get("marker_count", 0),
         "marker_summary": marker_scan.get("summary", ""),
         "marker_scan_available": marker_scan.get("available", False),
+        "coverage": marker_scan.get("coverage"),
+        "regions": marker_scan.get("regions"),
+        "findings_v2": marker_scan.get("findings_v2"),
+        "trailing_bytes_after_eoi": marker_scan.get("trailing_bytes_after_eoi"),
+        "schema_version": marker_scan.get("schema_version", 2),
+        "parser_version": marker_scan.get("parser_version", "2.0.0"),
     }

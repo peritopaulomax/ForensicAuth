@@ -200,7 +200,6 @@ def test_com_03_mp3_result_matches_golden_frame_count():
     assert len(analyzer.frames) == GOLDEN["mp3"]["a.mp3"]["frame_count"]
 
 
-@pytest.mark.xfail(strict=True, reason="JPEG-01")
 def test_jpeg_01_trailing_bytes_after_eoi():
     intact = scan_jpeg_marker_sequence(str(CONTAINERS / "a.jpg"))
     trailing = scan_jpeg_marker_sequence(str(CONTAINERS / "jpeg_trailing.jpg"))
@@ -211,7 +210,6 @@ def test_jpeg_01_trailing_bytes_after_eoi():
     assert trailing.get("trailing_bytes_after_eoi") == expected or trailing.get("coverage", {}).get("unrecognized_bytes") == expected
 
 
-@pytest.mark.xfail(strict=True, reason="BMFF-01")
 def test_bmff_01_trailing_unrecognized_bytes(tmp_path: Path):
     out_ok = run_isomedia_parser(str(CONTAINERS / "a.mp4"), tmp_path / "ok")
     out_bad = run_isomedia_parser(str(CONTAINERS / "mp4_trailing.mp4"), tmp_path / "bad")
@@ -225,7 +223,6 @@ def test_bmff_01_trailing_unrecognized_bytes(tmp_path: Path):
     assert str(unrecognized["length"]) in blob
 
 
-@pytest.mark.xfail(strict=True, reason="BMFF-02")
 def test_bmff_02_oversize_box_alerts(tmp_path: Path):
     sample = CONTAINERS / "mp4_oversize.mp4"
     graph = parse_iso_base_media(str(sample))
@@ -253,9 +250,9 @@ def test_l_defects_confirmation_record():
     record["OPUS-11"] = hasattr(OggOpusAnalyzer(str(AUDIO / "a.opus")), "comment_header")
     record["OPUS-13"] = "OGG_TRUNCATED" in src_opus
     record["OPUS-14"] = "ALTA" not in src_opus
-    record["BMFF-03"] = "child" not in src_isom.lower() or "ultrapassa" not in src_isom.lower()
-    record["JPEG-02"] = "i += 1" in src_jpeg
-    record["JPEG-03"] = "read_bytes()" in src_jpeg
+    record["BMFF-03"] = "BMFF_CHILD_OVERFLOW" in src_isom and "ultrapassa" in src_isom.lower()
+    record["JPEG-02"] = "JPEG_GAP" in src_jpeg
+    record["JPEG-03"] = "read_bytes()" not in src_jpeg
     missing = [k for k, v in record.items() if not v]
     assert missing == [], missing
 
@@ -629,5 +626,52 @@ def test_mp3_21_last_id3_frame_is_kept(tmp_path: Path):
     analyzer.analyze()
     ids = [item["id"] for item in analyzer.id3v2["frames_ordered"]]
     assert ids == ["TIT2", "TXXX"]
+
+
+def test_tu_par_016_intact_similarity_and_jpeg_compare_unchanged(tmp_path: Path):
+    from core.metadata.jpeg_structure_compare import compare_jpeg_structures
+    from core.metadata.jpeg_structure_dump import dump_jpeg_structure
+    from forensics.video.isom_parser import build_tree_json, parse_iso_base_media
+    from forensics.video.isom_similarity import run_similarity_analysis
+
+    dump = dump_jpeg_structure(str(CONTAINERS / "a.jpg"))
+    cmp = compare_jpeg_structures(dump, dump)
+    assert all(cell["status"] == "match" for cell in cmp["cells"])
+    assert dump["comparison_marker_count"] == 8
+
+    tree = build_tree_json(parse_iso_base_media(str(CONTAINERS / "a.mp4")))
+    assert isinstance(tree, list)
+    assert [node["type"] for node in tree] == ["ftyp", "free", "mdat", "moov"]
+
+    result = run_similarity_analysis(
+        mode="with_reference",
+        reference_paths=[str(CONTAINERS / "a.mp4")],
+        reference_labels=["ref"],
+        questioned_paths=[str(CONTAINERS / "a.mp4")],
+        questioned_labels=["q"],
+        out_dir=tmp_path / "sim",
+    )
+    payload = result["similarity_payload"]
+    assert payload
+
+
+def test_isom_tree_json_remains_list_and_metadata_drops_file_path(tmp_path: Path):
+    out = run_isomedia_parser(str(CONTAINERS / "a.mp4"), tmp_path / "isom")
+    tree = json.loads((tmp_path / "isom" / "isom_tree.json").read_text(encoding="utf-8"))
+    assert isinstance(tree, list)
+    report = json.loads((tmp_path / "isom" / "isom_structure_report.json").read_text(encoding="utf-8"))
+    assert report["schema_version"] == 2
+    assert "tree" in report and "coverage" in report and "findings_v2" in report
+    meta = json.loads((tmp_path / "isom" / "isom_metadata.json").read_text(encoding="utf-8"))
+    assert "file_path" not in meta
+    assert meta["file_name"] == "a.mp4"
+    assert out["isom_structure_report_json_path"].endswith("isom_structure_report.json")
+
+
+def test_jpeg_markers_source_does_not_use_read_bytes():
+    src = Path("src/backend/core/metadata/jpeg_markers.py").read_text(encoding="utf-8")
+    dump = Path("src/backend/core/metadata/jpeg_structure_dump.py").read_text(encoding="utf-8")
+    assert "read_bytes()" not in src
+    assert "read_bytes()" not in dump
 
 
