@@ -147,6 +147,8 @@ def read_ogg_opus(src: ByteSource, builder: MapBuilder) -> None:
         "pre_skip": head.get("pre_skip"),
         "crc_errors": sum(1 for page in analyzer.pages if not page.crc_ok),
         "repeats": sum(1 for item in builder.findings if item["code"] == "OPUS_REPEAT"),
+        "periodic": sum(1 for item in builder.findings if item["code"] == "OPUS_PERIODIC"),
+        "repeat_limit_reached": any(item["code"] == "OPUS_REPEAT_LIMIT" for item in builder.findings),
     }
 
 
@@ -609,17 +611,34 @@ def _structure_findings(analyzer: OggOpusAnalyzer, builder: MapBuilder, page_nod
         )
 
 
+REPEAT_FILTER_TEXT = "silêncio e pacotes de até 3 bytes excluídos; mínimo de 4 em sequência"
+
+
 def _repeat_findings(builder: MapBuilder, audio: list[dict]) -> None:
-    """Pacotes seguidos idênticos byte a byte. Silêncio (até 3 bytes) fica de fora."""
-    for rep in structural_repeat(audio):
+    """Pacotes seguidos idênticos byte a byte. Silêncio (até 3 bytes) fica de fora.
+
+    Cópia isolada para outra posição é "high". Trecho que volta em intervalo regular é
+    padrão periódico, informativo: sinal periódico legítimo produz o mesmo efeito.
+    """
+    found = structural_repeat(audio)
+    for rep in found["copies"]:
         first, second = rep["first"], rep["second"]
+        others = [
+            occ for occ in rep["occurrences"] if occ["offset"] not in (first["offset"], second["offset"])
+        ]
+        if others:
+            moments = ", ".join(clock(occ["time"]) for occ in rep["occurrences"][:6])
+            message = f"{rep['count']} pacotes seguidos se repetem em {len(rep['occurrences'])} posições: {moments}"
+        else:
+            message = f"{rep['count']} pacotes seguidos são idênticos em {clock(first['time'])} e {clock(second['time'])}"
         builder.finding(
             "OPUS_REPEAT",
             "high",
-            f"{rep['count']} pacotes seguidos são idênticos em {clock(first['time'])} e {clock(second['time'])}",
+            message,
             [
                 [second["offset"], second["end"] - second["offset"]],
                 [first["offset"], first["end"] - first["offset"]],
+                *[[occ["offset"], occ["end"] - occ["offset"]] for occ in others[:18]],
             ],
             causes=["cópia de trecho sem recodificação", "conteúdo digital repetido. Silêncio já foi excluído"],
             node_id=second["node_id"],
@@ -631,6 +650,55 @@ def _repeat_findings(builder: MapBuilder, audio: list[dict]) -> None:
                 "segundo_fim": second["end"],
                 "tempos_s": [round(first["time"], 6), round(second["time"], 6)],
                 "duracao_s": rep["duration"],
-                "filtro": "silêncio e pacotes de até 3 bytes excluídos; mínimo de 4 em sequência",
+                "ocorrencias": len(rep["occurrences"]),
+                "filtro": REPEAT_FILTER_TEXT,
             },
+        )
+    for pat in found["periodic"]:
+        start, end = pat["start"], pat["end"]
+        period = f"{pat['period_units']} pacotes"
+        if pat["period_s"] is not None:
+            period += f" ({pat['period_s']:.2f} s)".replace(".", ",")
+        if pat["partial"]:
+            message = (
+                f"Padrão periódico, trechos parciais: {pat['repetitions']} trechos curtos voltam a cada {period} "
+                f"entre {clock(start['time'])} e {clock(end['time'])}, o mesmo período do sinal"
+            )
+        else:
+            message = (
+                f"Padrão periódico: trecho de {period} volta {pat['repetitions']} vezes "
+                f"entre {clock(start['time'])} e {clock(end['time'])}"
+            )
+        builder.finding(
+            "OPUS_PERIODIC",
+            "info",
+            message,
+            [[start["offset"], end["end"] - start["offset"]]],
+            causes=[
+                "sinal periódico (tom, bipe, música em laço)",
+                "fundo constante codificado de forma idêntica",
+                "cópia repetida de trecho",
+            ],
+            node_id=start["node_id"],
+            data={
+                "periodo_pacotes": pat["period_units"],
+                "periodo_s": pat["period_s"],
+                "repeticoes": pat["repetitions"],
+                "parcial": pat["partial"],
+                "inicio_offset": start["offset"],
+                "fim_offset": end["end"],
+                "tempos_s": [round(start["time"] or 0, 6), round(end["time"] or 0, 6)],
+                "duracao_s": pat["duration"],
+                "filtro": REPEAT_FILTER_TEXT,
+            },
+        )
+    if found["limit_reached"]:
+        builder.finding(
+            "OPUS_REPEAT_LIMIT",
+            "info",
+            f"A busca de repetições parou no teto ({found['limit']} grupos ou {found['max_runs']} sequências). "
+            "Pode haver repetições além das relatadas",
+            [],
+            causes=["arquivo com muitas repetições", "sinal periódico longo"],
+            data={"teto_grupos": found["limit"], "teto_sequencias": found["max_runs"]},
         )

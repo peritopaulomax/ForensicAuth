@@ -705,12 +705,20 @@ def _structural_repeats(index: Path, file_path: str, job: jobs.Job) -> dict:
             )
             if i % 5000 == 0:
                 job.report(0.8 * i / max(1, len(rows)), f"{i} de {len(rows)} unidades lidas")
-    repeats = structural_repeat(units, report=lambda p: job.report(0.8 + 0.2 * p))
+    found = structural_repeat(units, report=lambda p: job.report(0.8 + 0.2 * p))
     label = (index_meta.get("summary") or {}).get("unit_label") or "unidades"
-    for rep in repeats:
+    for rep in found["copies"]:
         for side in ("first", "second"):
             rep[side]["ranges"] = [[rep[side]["offset"], rep[side]["end"] - rep[side]["offset"]]]
-    return {"kind": "structural", "units": len(units), "unit_label": label, "repeats": repeats, "filter": REPEAT_FILTER}
+    return {
+        "kind": "structural",
+        "units": len(units),
+        "unit_label": label,
+        "repeats": found["copies"],
+        "periodic": found["periodic"],
+        "limit_reached": found["limit_reached"],
+        "filter": REPEAT_FILTER,
+    }
 
 @router.post("/{evidence_id}/compare")
 def compare(evidence_id: uuid.UUID, body: CompareBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):

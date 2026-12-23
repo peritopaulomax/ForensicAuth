@@ -84,6 +84,9 @@ def identical_blocks(src: ByteSource, block: int = 64, limit: int = 100) -> list
 REPEAT_MIN_BYTES = 4
 REPEAT_MIN_RUN = 4
 REPEAT_MAX_POSITIONS = 64
+REPEAT_MAX_RUNS = 20000
+# Periódico: o trecho aparece ao menos 3 vezes em intervalo regular.
+PERIODIC_MIN_OCCURRENCES = 3
 REPEAT_FILTER = "silêncio e unidades de até 3 bytes excluídos; mínimo de 4 em sequência"
 
 
@@ -95,56 +98,181 @@ def unit_key(content: bytes) -> dict:
     }
 
 
+def _diagonal_runs(units: list[dict], minimum_run: int, report=None) -> tuple[list[tuple[int, int, int]], bool]:
+    """Cada sequência idêntica (início, defasagem, tamanho) uma única vez, sem cortar na sobreposição."""
+    positions: dict[bytes, list[int]] = {}
+    for index, item in enumerate(units):
+        if item.get("eligible"):
+            bucket = positions.setdefault(item.get("key"), [])
+            if len(bucket) < REPEAT_MAX_POSITIONS:
+                bucket.append(index)
+    covered: dict[int, int] = {}
+    total = len(units)
+    runs: list[tuple[int, int, int]] = []
+    for i, item in enumerate(units):
+        if report is not None and i % 5000 == 0:
+            report(i / total if total else 1.0)
+        if not item.get("eligible"):
+            continue
+        for j in positions.get(item.get("key"), ()):
+            lag = j - i
+            if lag <= 0 or covered.get(lag, -1) > i:
+                continue
+            run = 0
+            while j + run < total and units[i + run]["key"] == units[j + run]["key"]:
+                run += 1
+            covered[lag] = i + run
+            if run >= minimum_run:
+                runs.append((i, lag, run))
+                if len(runs) >= REPEAT_MAX_RUNS:
+                    return runs, True
+    return runs, False
+
+
+def _group_runs(runs: list[tuple[int, int, int]]) -> list[list[int]]:
+    """Junta sequências cujos trechos se sobrepõem ou se encadeiam."""
+    parent = list(range(len(runs)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    intervals = []
+    for n, (start, lag, size) in enumerate(runs):
+        intervals.append((start, start + size, n))
+        intervals.append((start + lag, start + lag + size, n))
+    intervals.sort()
+    reach, owner = -1, -1
+    for lo, hi, n in intervals:
+        if lo < reach:
+            parent[find(n)] = find(owner)
+        if hi > reach:
+            reach, owner = hi, n
+    groups: dict[int, list[int]] = {}
+    for n in range(len(runs)):
+        groups.setdefault(find(n), []).append(n)
+    return list(groups.values())
+
+
+def _segments(runs: list[tuple[int, int, int]]) -> list[tuple[int, int]]:
+    pieces = sorted(
+        piece for start, lag, size in runs for piece in ((start, start + size), (start + lag, start + lag + size))
+    )
+    merged: list[list[int]] = []
+    for lo, hi in pieces:
+        if merged and lo < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return [(lo, hi) for lo, hi in merged]
+
+
+def _period(runs: list[tuple[int, int, int]], segments: list[tuple[int, int]]) -> int | None:
+    """Defasagem do padrão regular, ou None quando é cópia isolada."""
+    contiguous = [lag for _start, lag, size in runs if size >= (PERIODIC_MIN_OCCURRENCES - 1) * lag]
+    if contiguous:
+        return min(contiguous)
+    if len(segments) >= PERIODIC_MIN_OCCURRENCES:
+        steps = {segments[k + 1][0] - segments[k][0] for k in range(len(segments) - 1)}
+        sizes = {hi - lo for lo, hi in segments}
+        if max(steps) - min(steps) <= 1 and max(sizes) - min(sizes) <= 1:
+            return min(steps)
+    return None
+
+
+def _point(units: list[dict], index: int) -> dict:
+    unit = units[index]
+    return {"offset": unit["offset"], "time": unit.get("time"), "node_id": unit.get("node_id")}
+
+
+def _span_seconds(units: list[dict], lo: int, hi: int) -> float:
+    first, last = units[lo], units[hi - 1]
+    return round((last.get("time") or 0) + (last.get("duration") or 0) - (first.get("time") or 0), 6)
+
+
 def structural_repeat(
     units: list[dict],
     minimum_run: int = REPEAT_MIN_RUN,
     limit: int = 200,
     report=None,
-) -> list[dict]:
-    """Sequências de pacotes ou quadros idênticos byte a byte.
+) -> dict:
+    """Sequências de pacotes ou quadros idênticos byte a byte, agrupadas.
 
     units: dicts com key e eligible (de unit_key), offset, end, time, duration, node_id, na ordem do arquivo.
-    Cada sequência sai com os dois intervalos em bytes e em tempo.
+    Sequências sobrepostas ou encadeadas do mesmo trecho viram um grupo. Grupo com o trecho
+    em intervalo regular (3 vezes ou mais) é padrão periódico; os demais são cópias.
     """
-    positions: dict[bytes, list[int]] = {}
-    for index, item in enumerate(units):
-        key = item.get("key")
-        if item.get("eligible"):
-            bucket = positions.setdefault(key, [])
-            if len(bucket) < REPEAT_MAX_POSITIONS:
-                bucket.append(index)
-    seen: set[tuple[int, int]] = set()
-    total = len(units)
-    found: list[dict] = []
-    for i, item in enumerate(units):
-        if report is not None and i % 5000 == 0:
-            report(i / total if total else 1.0)
-        key = item.get("key")
-        if not item.get("eligible"):
-            continue
-        for j in positions.get(key, []):
-            if j <= i or (i, j) in seen:
-                continue
-            run = 0
-            while j + run < total and i + run < j and units[i + run]["key"] == units[j + run]["key"]:
-                seen.add((i + run, j + run))
-                run += 1
-            if run < minimum_run:
-                continue
-            first, first_end = units[i], units[i + run - 1]
-            second, second_end = units[j], units[j + run - 1]
-            span = (first_end.get("time") or 0) + (first_end.get("duration") or 0) - (first.get("time") or 0)
-            found.append(
-                {
-                    "count": run,
-                    "first_index": i,
-                    "second_index": j,
-                    "first": {"offset": first["offset"], "end": first_end["end"], "time": first.get("time"), "node_id": first.get("node_id")},
-                    "second": {"offset": second["offset"], "end": second_end["end"], "time": second.get("time"), "node_id": second.get("node_id")},
-                    "duration": round(span, 6),
-                    "filter": REPEAT_FILTER,
-                }
-            )
-            if len(found) >= limit:
-                return found
-    return found
+    runs, limit_reached = _diagonal_runs(units, minimum_run, report)
+    copies: list[dict] = []
+    periodic: list[dict] = []
+    candidates: list[tuple[list[tuple[int, int, int]], list[tuple[int, int]]]] = []
+
+    def pattern(period: int, lo: int, hi: int, repetitions: int, partial: bool) -> dict:
+        step_s = (units[lo + period].get("time") or 0) - (units[lo].get("time") or 0) if lo + period < len(units) else None
+        return {
+            "period_units": period,
+            "period_s": round(step_s, 6) if step_s is not None else None,
+            "repetitions": repetitions,
+            "partial": partial,
+            "start": _point(units, lo),
+            "end": {"end": units[hi - 1]["end"], "time": units[hi - 1].get("time")},
+            "duration": _span_seconds(units, lo, hi),
+            "filter": REPEAT_FILTER,
+        }
+
+    for members in sorted(_group_runs(runs), key=lambda g: min(runs[n][0] for n in g)):
+        group = [runs[n] for n in members]
+        segments = _segments(group)
+        period = _period(group, segments)
+        if period is not None:
+            lo, hi = segments[0][0], segments[-1][1]
+            periodic.append(pattern(period, lo, hi, (hi - lo) // period, False))
+        else:
+            candidates.append((group, segments))
+
+    # Trecho curto que volta a 1 ou 2 períodos de um padrão periódico do arquivo é parte do mesmo sinal.
+    periods = sorted({item["period_units"] for item in periodic})
+    fragments: dict[int, list[tuple[int, int]]] = {}
+    isolated = []
+    for group, segments in candidates:
+        fit = next(
+            (p for p in periods if all(lag in (p, 2 * p) and size < lag for _s, lag, size in group)),
+            None,
+        )
+        if fit is None:
+            isolated.append(group)
+        else:
+            fragments.setdefault(fit, []).extend(segments)
+    for period, segments in fragments.items():
+        lo, hi = min(s[0] for s in segments), max(s[1] for s in segments)
+        periodic.append(pattern(period, lo, hi, len(segments), True))
+    periodic.sort(key=lambda item: item["start"]["offset"])
+
+    for group in isolated:
+        segments = _segments(group)
+        start, lag, size = max(group, key=lambda r: (r[2], -r[0]))
+        j = start + lag
+        copies.append(
+            {
+                "count": size,
+                "first_index": start,
+                "second_index": j,
+                "first": {**_point(units, start), "end": units[start + size - 1]["end"]},
+                "second": {**_point(units, j), "end": units[j + size - 1]["end"]},
+                "occurrences": [
+                    {**_point(units, lo), "end": units[hi - 1]["end"], "count": hi - lo} for lo, hi in segments
+                ],
+                "duration": _span_seconds(units, start, start + size),
+                "filter": REPEAT_FILTER,
+            }
+        )
+    return {
+        "copies": copies[:limit],
+        "periodic": periodic[:limit],
+        "limit_reached": limit_reached or len(copies) > limit or len(periodic) > limit,
+        "limit": limit,
+        "max_runs": REPEAT_MAX_RUNS,
+        "filter": REPEAT_FILTER,
+    }

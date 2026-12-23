@@ -96,6 +96,49 @@ def test_spec16_opus_golden_on_panel(name):
     gaps = sorted([f["ranges"][0] for f in payload["findings"] if f["code"] in ("OGG_GAP", "OGG_TRAILING")])
     assert gaps == sorted([[g["start"], g["length"]] for g in expected["gaps"]])
     assert _unknown(payload) == sum(g["length"] for g in expected["gaps"])
+    # Lista completa: cada "high" vem do golden; o resto só pode ser padrão periódico informativo.
+    high = [(code, ranges) for code, severity, ranges in _findings(payload) if severity == "high"]
+    assert sorted(high) == sorted(_opus_expected_high(expected))
+    others = {(code, severity) for code, severity, _ in _findings(payload) if severity != "high"}
+    assert others <= {("OPUS_PERIODIC", "info")}
+
+
+def _findings(payload: dict) -> list[tuple[str, str, list]]:
+    return [(f["code"], f["severity"], f["ranges"]) for f in payload["findings"]]
+
+
+def _opus_expected_high(expected: dict) -> list[tuple[str, list]]:
+    # O campo CRC fica 22 bytes depois do início da página (RFC 3533, seção 6).
+    out = [("OGG_CRC", [[err["offset"] + 22, 4]]) for err in expected["crc_errors"]]
+    for gap in expected["gaps"]:
+        trailing = gap["start"] + gap["length"] == expected["file_size"]
+        out.append(("OGG_TRAILING" if trailing else "OGG_GAP", [[gap["start"], gap["length"]]]))
+    return out
+
+
+def _mp3_expected(expected: dict) -> list[tuple[str, str, list]]:
+    out = [("MP3_GAP", "high", [[gap["start"], gap["length"]]]) for gap in expected["gaps"]]
+    splice = expected.get("id3_midstream")
+    if splice:
+        resume = splice["start"] + splice["length"]
+        out.append(("MP3_ID3_MIDSTREAM", "high", [[splice["start"], splice["length"]]]))
+        # O arquivo emendado traz o próprio quadro Info logo após a tag.
+        out.append(("MP3_XING_MIDSTREAM", "high", [[resume, 208]]))
+    if expected.get("param_change"):
+        out.append(("MP3_PARAM_CHANGE", "high", [[splice["start"] + splice["length"], 208]]))
+    if expected["truncated"]:
+        cut = expected["truncated"]
+        out.append(("MP3_TRUNCATED", "medium", [[cut["offset"], cut["present"]]]))
+    if expected["audio_frame_count"] != MP3_XING_DECLARED_FRAMES:
+        out += [("MP3_XING_COUNT", "medium", []), ("MP3_XING_BYTES", "medium", [])]
+    if expected["gaps"]:
+        # O quadro anterior à lacuna perde o quadro seguinte que o confirmaria.
+        out.append(("MP3_UNCONFIRMED", "medium", [[expected["gaps"][0]["start"] - 418, 418]]))
+    return out
+
+
+# Os quatro MP3 do spec 16 partem do mesmo a.mp3, cujo Xing declara 1150 quadros.
+MP3_XING_DECLARED_FRAMES = 1150
 
 
 @pytest.mark.parametrize("name", ["a.mp3", "emenda.mp3", "trunc.mp3", "lacuna.mp3"])
@@ -109,6 +152,7 @@ def test_spec16_mp3_golden_on_panel(name):
     assert summary["duration_s"] == pytest.approx(expected["duration_structural"], abs=1e-5)
     assert summary["gaps"] == expected["gaps"]
     assert summary["truncated"] == expected["truncated"]
+    assert sorted(_findings(payload)) == sorted(_mp3_expected(expected))
 
 
 def test_mp3_mpeg2_frames_are_identified():
