@@ -41,7 +41,17 @@ A medição da primeira entrega usou um arquivo **zerado** e **não vale** como 
 | Ir ao fim do arquivo | 0,1 s |
 | Leitura de estrutura | parcial: varredura NAL limitada aos primeiros 8 MB da carga |
 
-Tempo de indexação, estatística e blocos idênticos em 5 GB, disco frio e envio HTTP de 5 GB: **sem medição registrada nesta nota**.
+Pela API da demonstração, no mesmo arquivo, em 23/12/2026. Cada etapa começou com o arquivo fora do cache de páginas (`posix_fadvise DONTNEED`); memória é o pico de RSS do processo da API, amostrado a cada 100 ms.
+
+| Operação | Tempo | Pico de RSS da API | Código medido | Registro |
+|---|---|---|---|---|
+| Indexação da estrutura do MP4 | 5,5 s | 298 MB (286 MB antes) | leitores de `7af7acf` | `measure2.log` |
+| Estatística do arquivo inteiro (1.193 pontos, bloco de 4 MiB) | 34 s | não medido: o amostrador lia outro processo nessa execução | `stats.py` de `4200f08` | só no registro da sessão |
+| Blocos idênticos de 4 KB, arquivo inteiro | 109,5 s | 598 MB | `e6a0f48` | só no registro da sessão |
+
+Os registros estão em `/mnt/4T-Ext4/ForensicAuth-backups/medicoes-5gb-20261223/`, fora do repositório. Ficaram de fora: a segunda chamada da estatística (0,0 s, devolve o resultado já gravado, não recalcula) e a medição de blocos idênticos de `c51505f` (24,4 s, algoritmo substituído).
+
+Envio HTTP de 5 GB: **sem medição**.
 
 ### Continua pendente
 
