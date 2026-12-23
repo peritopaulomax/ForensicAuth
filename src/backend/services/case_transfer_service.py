@@ -9,7 +9,7 @@ import shutil
 import socket
 import uuid
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,13 +20,12 @@ from app.config import Settings, get_settings
 from models.analysis_job import AnalysisJob
 from models.case import Case
 from models.case_closure import CaseClosure, CaseClosureSignature
-from models.case_share import CaseShare
 from models.custody_record import CustodyRecord
 from models.evidence import Evidence
 from models.user import User
 from services.case_access import assert_can_create_case, get_accessible_case
 from services.case_lifecycle_service import ForensicManifestBuilder
-from services.custody_service import CustodyService, _allow_custody_record_updates
+from services.custody_service import CustodyService
 from services.custody_signing_service import CustodySigningService
 
 VCP_SCHEMA_VERSION = "1"
@@ -87,6 +86,32 @@ def _file_label(name: str | None, evidence_id: Any, sha: str) -> str:
     shown = name or "arquivo"
     short = f"{sha[:12]}…" if sha else "?"
     return f"{shown} (evidencia {evidence_id}, sha256 {short})"
+
+
+_BRASILIA = timezone(timedelta(hours=-3), "BRT")
+
+
+def deleted_case_notice(db: Session, case: Case) -> dict[str, Any]:
+    """Aviso de reimportacao de caso excluido aqui; a saida e restaurar, nunca substituir."""
+    deleter = db.query(User).filter(User.id == case.deleted_by).first() if case.deleted_by else None
+    deleted_by_name = deleter.username if deleter else "usuario desconhecido"
+    deleted_at = _naive_utc(case.deleted_at)
+    when = (
+        deleted_at.replace(tzinfo=timezone.utc).astimezone(_BRASILIA).strftime("%d/%m/%Y")
+        if deleted_at
+        else "data desconhecida"
+    )
+    return {
+        "case_id": str(case.id),
+        "deleted_at": _iso_ts(case.deleted_at),
+        "deleted_by": str(case.deleted_by) if case.deleted_by else None,
+        "deleted_by_username": deleter.username if deleter else None,
+        "restorable": True,
+        "message": (
+            f"Este caso já existe aqui e foi excluído em {when} por {deleted_by_name}. "
+            "Você pode restaurar o caso usando este mesmo pacote."
+        ),
+    }
 
 
 class CaseTransferService:
@@ -792,30 +817,16 @@ class CaseTransferService:
         case_id = uuid.UUID(payload["case"]["id"])
         protocol = payload["case"]["protocol_number"]
         conflicts: list[dict[str, Any]] = []
-        replaceable_tombstone: dict[str, Any] | None = None
+        deleted_case: dict[str, Any] | None = None
 
         existing = db.query(Case).filter(Case.id == case_id).first()
         if existing:
             if existing.deleted_at is None:
                 conflicts.append({"type": "case_id_exists", "case_id": str(case_id)})
             else:
-                deleted_rec = (
-                    db.query(CustodyRecord)
-                    .filter(
-                        CustodyRecord.case_id == case_id,
-                        CustodyRecord.record_type == "case_deleted",
-                    )
-                    .order_by(CustodyRecord.chain_sequence.desc())
-                    .first()
-                )
-                replaceable_tombstone = {
-                    "case_id": str(case_id),
-                    "deleted_at": _iso_ts(existing.deleted_at),
-                    "tombstone_protocol_number": existing.protocol_number,
-                    "deleted_by": str(existing.deleted_by) if existing.deleted_by else None,
-                    "case_deleted_record_id": str(deleted_rec.id) if deleted_rec else None,
-                    "case_deleted_record_hash": deleted_rec.record_hash if deleted_rec else None,
-                }
+                deleted_case = deleted_case_notice(db, existing)
+                conflicts.append({"type": "case_deleted_here", **deleted_case})
+                issues.append(deleted_case["message"])
 
         if (
             db.query(Case)
@@ -826,102 +837,20 @@ class CaseTransferService:
                 {"type": "protocol_exists", "protocol_number": protocol}
             )
 
-        if conflicts:
+        if conflicts and deleted_case is None:
             issues.append("Conflito de importacao com casos existentes")
 
         ok = not conflicts
         return {
             "ok": ok,
             "conflicts": conflicts,
-            "replaceable_tombstone": replaceable_tombstone,
+            "deleted_case": deleted_case,
             "message": (
-                "Conflito de importacao com casos existentes"
-                if conflicts
-                else (
-                    "Substituira caso excluido (tombstone)"
-                    if replaceable_tombstone
-                    else None
-                )
+                deleted_case["message"]
+                if deleted_case
+                else ("Conflito de importacao com casos existentes" if conflicts else None)
             ),
         }
-
-    def _purge_soft_deleted_case(self, case_id: uuid.UUID) -> dict[str, Any]:
-        """Remove tombstone operacional para permitir reimportacao VCP com mesmos UUIDs."""
-        case = self.db.query(Case).filter(Case.id == case_id).first()
-        if not case:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={"message": "Caso tombstone nao encontrado", "case_id": str(case_id)},
-            )
-        if case.deleted_at is None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={"message": "Caso ainda ativo; importacao bloqueada", "case_id": str(case_id)},
-            )
-
-        custody_rows = (
-            self.db.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).all()
-        )
-        custody_count = len(custody_rows)
-        job_ids_from_chain = {r.job_id for r in custody_rows if r.job_id}
-        evidence_rows = self.db.query(Evidence).filter(Evidence.case_id == case_id).all()
-        evidence_ids = [e.id for e in evidence_rows]
-
-        deleted_rec = (
-            self.db.query(CustodyRecord)
-            .filter(
-                CustodyRecord.case_id == case_id,
-                CustodyRecord.record_type == "case_deleted",
-            )
-            .order_by(CustodyRecord.chain_sequence.desc())
-            .first()
-        )
-        snapshot: dict[str, Any] = {
-            "case_id": str(case_id),
-            "deleted_at": _iso_ts(case.deleted_at),
-            "tombstone_protocol_number": case.protocol_number,
-            "deleted_by": str(case.deleted_by) if case.deleted_by else None,
-            "custody_records_purged": custody_count,
-            "evidences_purged": len(evidence_rows),
-            "case_deleted_record_id": str(deleted_rec.id) if deleted_rec else None,
-            "case_deleted_record_hash": deleted_rec.record_hash if deleted_rec else None,
-            "purged_at": datetime.now(timezone.utc).isoformat(),
-        }
-
-        closure_ids = [
-            row[0]
-            for row in self.db.query(CaseClosure.id)
-            .filter(CaseClosure.case_id == case_id)
-            .all()
-        ]
-        if closure_ids:
-            self.db.query(CaseClosureSignature).filter(
-                CaseClosureSignature.closure_id.in_(closure_ids)
-            ).delete(synchronize_session=False)
-        self.db.query(CaseClosure).filter(CaseClosure.case_id == case_id).delete(
-            synchronize_session=False
-        )
-        self.db.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete(
-            synchronize_session=False
-        )
-        if job_ids_from_chain:
-            self.db.query(AnalysisJob).filter(
-                AnalysisJob.id.in_(job_ids_from_chain)
-            ).delete(synchronize_session=False)
-        if evidence_ids:
-            self.db.query(AnalysisJob).filter(
-                AnalysisJob.evidence_id.in_(evidence_ids)
-            ).delete(synchronize_session=False)
-        self.db.query(Evidence).filter(Evidence.case_id == case_id).delete(
-            synchronize_session=False
-        )
-        self.db.query(CaseShare).filter(CaseShare.case_id == case_id).delete(
-            synchronize_session=False
-        )
-        self.db.query(Case).filter(Case.id == case_id).delete(synchronize_session=False)
-        self.db.flush()
-        self.db.expire_all()
-        return snapshot
 
     def import_case(
         self,
@@ -934,6 +863,12 @@ class CaseTransferService:
         report = self.validate_package(
             zip_path, db=None if skip_conflict_check else self.db
         )
+        deleted_case = (report.get("conflicts") or {}).get("deleted_case")
+        if deleted_case:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={**deleted_case, "deleted_case": deleted_case},
+            )
         if not report["valid"]:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -946,20 +881,15 @@ class CaseTransferService:
         with zipfile.ZipFile(zip_path, "r") as zf:
             payload = self._load_from_zipfile(zf, zip_path)
 
-        tombstone_snapshot: dict[str, Any] | None = None
         if not skip_conflict_check:
             conflicts = self._check_import_conflicts(self.db, payload, [])
             if not conflicts["ok"]:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail={
-                        "message": "Conflito de importacao com casos existentes",
                         **conflicts,
+                        "message": conflicts["message"],
                     },
-                )
-            if conflicts.get("replaceable_tombstone"):
-                tombstone_snapshot = self._purge_soft_deleted_case(
-                    uuid.UUID(payload["case"]["id"])
                 )
 
         case_data = payload["case"]
@@ -967,30 +897,21 @@ class CaseTransferService:
 
         existing_case = self.db.query(Case).filter(Case.id == case_id).first()
         if existing_case:
-            if existing_case.deleted_at is None:
+            if existing_case.deleted_at is not None:
+                notice = deleted_case_notice(self.db, existing_case)
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail={
-                        "message": (
-                            "Ja existe um caso ativo com este ID. "
-                            "Exclua o caso ou importe em outra instancia."
-                        ),
-                        "case_id": str(case_id),
-                        "protocol_number": existing_case.protocol_number,
-                    },
+                    detail={**notice, "deleted_case": notice},
                 )
-            if tombstone_snapshot is None:
-                tombstone_snapshot = self._purge_soft_deleted_case(case_id)
-
-        if self.db.query(Case).filter(Case.id == case_id).first():
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "message": (
-                        "Nao foi possivel remover o caso excluido (tombstone) "
-                        "antes da importacao. Reinicie o backend e tente novamente."
+                        "Ja existe um caso ativo com este ID. "
+                        "Exclua o caso ou importe em outra instancia."
                     ),
                     "case_id": str(case_id),
+                    "protocol_number": existing_case.protocol_number,
                 },
             )
 
@@ -1093,39 +1014,38 @@ class CaseTransferService:
         self._ensure_stub_evidences(payload, case_id, case_data)
         self._sync_analysis_jobs_for_import(payload)
 
-        with _allow_custody_record_updates(self.db):
-            for rec in payload["custody_records"]:
-                self.db.add(
-                    CustodyRecord(
-                        id=uuid.UUID(rec["id"]),
-                        record_type=rec["record_type"],
-                        case_id=case_id,
-                        evidence_id=(
-                            uuid.UUID(rec["evidence_id"])
-                            if rec.get("evidence_id")
-                            else None
-                        ),
-                        job_id=(
-                            uuid.UUID(rec["job_id"]) if rec.get("job_id") else None
-                        ),
-                        user_id=uuid.UUID(rec["user_id"]),
-                        sha256_input=rec.get("sha256_input"),
-                        sha256_output=rec.get("sha256_output"),
-                        sha256_params=rec.get("sha256_params"),
-                        details=rec.get("details") or {},
-                        previous_record_hash=rec.get("previous_record_hash"),
-                        record_hash=rec["record_hash"],
-                        chain_sequence=int(rec.get("chain_sequence") or 0),
-                        system_signature=rec.get("system_signature"),
-                        signing_key_id=rec.get("signing_key_id"),
-                        timestamp=datetime.fromisoformat(
-                            rec["timestamp"].replace("Z", "+00:00")
-                        ).replace(tzinfo=None),
-                    )
+        for rec in payload["custody_records"]:
+            self.db.add(
+                CustodyRecord(
+                    id=uuid.UUID(rec["id"]),
+                    record_type=rec["record_type"],
+                    case_id=case_id,
+                    evidence_id=(
+                        uuid.UUID(rec["evidence_id"])
+                        if rec.get("evidence_id")
+                        else None
+                    ),
+                    job_id=(
+                        uuid.UUID(rec["job_id"]) if rec.get("job_id") else None
+                    ),
+                    user_id=uuid.UUID(rec["user_id"]),
+                    sha256_input=rec.get("sha256_input"),
+                    sha256_output=rec.get("sha256_output"),
+                    sha256_params=rec.get("sha256_params"),
+                    details=rec.get("details") or {},
+                    previous_record_hash=rec.get("previous_record_hash"),
+                    record_hash=rec["record_hash"],
+                    chain_sequence=int(rec.get("chain_sequence") or 0),
+                    system_signature=rec.get("system_signature"),
+                    signing_key_id=rec.get("signing_key_id"),
+                    timestamp=datetime.fromisoformat(
+                        rec["timestamp"].replace("Z", "+00:00")
+                    ).replace(tzinfo=None),
                 )
-            # O fechamento aponta para custody_records.id. Sem este flush o
-            # SQLAlchemy pode inserir case_closures antes da cadeia.
-            self.db.flush()
+            )
+        # O fechamento aponta para custody_records.id. Sem este flush o
+        # SQLAlchemy pode inserir case_closures antes da cadeia.
+        self.db.flush()
 
         for cl in payload["closures"]:
             self.db.add(
@@ -1177,8 +1097,6 @@ class CaseTransferService:
             "records_imported": len(payload["custody_records"]),
             "evidences_imported": len(payload["evidences"]),
         }
-        if tombstone_snapshot:
-            import_details["replaced_tombstone"] = tombstone_snapshot
         CustodyService(self.db).create_record(
             record_type="case_imported",
             case_id=case_id,
@@ -1198,7 +1116,7 @@ class CaseTransferService:
         }
 
     def _sync_analysis_jobs_for_import(self, payload: dict) -> None:
-        """Insere jobs do VCP e stubs da cadeia; reutiliza linhas existentes (ex.: tombstone)."""
+        """Insere jobs do VCP e stubs da cadeia; reutiliza linhas ja existentes."""
         seen: set[uuid.UUID] = set()
 
         def _remember(job_id: uuid.UUID) -> bool:

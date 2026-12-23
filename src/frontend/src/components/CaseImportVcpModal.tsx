@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   importCaseVcp,
+  restoreCaseVcp,
   validateCaseVcp,
   type VcpImportProgress,
   type VcpValidationReport,
@@ -29,6 +30,7 @@ export default function CaseImportVcpModal({
   const [report, setReport] = useState<VcpValidationReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [localError, setLocalError] = useState("");
   const [probeHint, setProbeHint] = useState("");
   const [progress, setProgress] = useState<VcpImportProgress>({
@@ -57,6 +59,7 @@ export default function CaseImportVcpModal({
     setLocalError("");
     setProbeHint("");
     setImporting(false);
+    setRestoring(false);
     setBusy(false);
     setProgress({ percent: 0, message: "", phase: "uploading" });
     autoRan.current = false;
@@ -73,7 +76,7 @@ export default function CaseImportVcpModal({
   }, [open, initialFile, reset]);
 
   const startServerProgress = useCallback(
-    (startPct: number, tombstone: boolean) => {
+    (startPct: number, restore: boolean) => {
       clearTick();
       let simulated = startPct;
       tickRef.current = window.setInterval(() => {
@@ -81,18 +84,24 @@ export default function CaseImportVcpModal({
         let message = "Processando pacote no servidor…";
         let phase: VcpImportProgress["phase"] = "extracting";
         if (simulated < startPct + 8) {
-          phase = tombstone ? "purging" : "validating";
-          message = tombstone
-            ? "Substituindo caso excluido (tombstone)…"
+          phase = restore ? "restoring" : "validating";
+          message = restore
+            ? "Conferindo a cadeia de custodia do caso excluido…"
             : "Validando integridade forense…";
         } else if (simulated < startPct + 20) {
           phase = "extracting";
-          message = "Extraindo arquivos de evidencia…";
+          message = restore
+            ? "Conferindo SHA-256 de cada arquivo contra a cadeia…"
+            : "Extraindo arquivos de evidencia…";
         } else if (simulated < 88) {
           phase = "chain";
-          message = "Gravando cadeia de custodia e assinaturas…";
+          message = restore
+            ? "Registrando a restauracao na cadeia de custodia…"
+            : "Gravando cadeia de custodia e assinaturas…";
         } else {
-          message = "Finalizando importacao (pode levar alguns minutos)…";
+          message = restore
+            ? "Finalizando restauracao (pode levar alguns minutos)…"
+            : "Finalizando importacao (pode levar alguns minutos)…";
         }
         setProgress({ percent: simulated, message, phase });
       }, SERVER_TICK_MS);
@@ -150,12 +159,10 @@ export default function CaseImportVcpModal({
       phase: "uploading",
     });
 
-    const tombstone = !!report.conflicts?.replaceable_tombstone;
-    startServerProgress(72, tombstone);
+    startServerProgress(72, false);
 
     try {
       const result = await importCaseVcp(file, {
-        replaceableTombstone: tombstone,
         onProgress: (p) => {
           if (p.phase === "uploading") {
             setProgress(p);
@@ -181,6 +188,44 @@ export default function CaseImportVcpModal({
     }
   }
 
+  async function handleRestore() {
+    const deleted = report?.conflicts?.deleted_case;
+    if (!file || !deleted?.restorable) return;
+    setRestoring(true);
+    setImporting(true);
+    setBusy(true);
+    setLocalError("");
+    setProgress({ percent: 4, message: "Preparando restauracao…", phase: "uploading" });
+    startServerProgress(72, true);
+
+    try {
+      const result = await restoreCaseVcp(deleted.case_id, file, {
+        onProgress: (p) => {
+          if (p.phase === "uploading") {
+            setProgress(p);
+          }
+        },
+      });
+      clearTick();
+      setProgress({
+        percent: 100,
+        message: `Caso ${result.protocol_number} restaurado com ${result.evidences_restored} arquivo(s) conferido(s).`,
+        phase: "done",
+      });
+      window.setTimeout(() => {
+        onImported(result.case_id);
+        onCloseRef.current();
+      }, 1200);
+    } catch (err: unknown) {
+      clearTick();
+      setLocalError(parseApiError(err, "Erro ao restaurar o caso"));
+      setProgress((prev) => ({ ...prev, phase: "error" }));
+      setImporting(false);
+      setRestoring(false);
+      setBusy(false);
+    }
+  }
+
   async function onFilePicked(f: File | null) {
     setFile(f);
     setReport(null);
@@ -198,6 +243,7 @@ export default function CaseImportVcpModal({
 
   const showImportOverlay = importing;
   const canCloseDialog = !importing && !busy;
+  const deletedCase = report?.conflicts?.deleted_case ?? null;
 
   if (showImportOverlay) {
     return (
@@ -231,7 +277,7 @@ export default function CaseImportVcpModal({
             id="vcp-import-progress-title"
             style={{ margin: "0 0 0.5rem", color: "#1a1a2e", fontSize: "1.2rem" }}
           >
-            Importando Verification Case Package (VCP)
+            {restoring ? "Restaurando caso" : "Importando Verification Case Package (VCP)"}
           </h2>
           {file && (
             <p style={{ margin: "0 0 0.75rem", fontSize: "0.85rem", color: "#6b7280" }}>
@@ -289,6 +335,7 @@ export default function CaseImportVcpModal({
                 type="button"
                 onClick={() => {
                   setImporting(false);
+                  setRestoring(false);
                   setBusy(false);
                   clearTick();
                 }}
@@ -434,7 +481,30 @@ export default function CaseImportVcpModal({
           </div>
         )}
 
-        {report && !importing && (
+        {deletedCase && !importing && (
+          <div
+            style={{
+              padding: "0.75rem 0.85rem",
+              background: "#fffbeb",
+              border: "1px solid #fde68a",
+              color: "#92400e",
+              borderRadius: "6px",
+              fontSize: "0.85rem",
+              lineHeight: 1.5,
+              marginBottom: "0.75rem",
+            }}
+          >
+            {deletedCase.message}
+            <br />
+            <span style={{ color: "#6b7280" }}>
+              A restauracao desfaz a exclusao: o caso volta ativo com a cadeia antiga inteira e
+              um novo elo registra quem restaurou. Os arquivos do pacote so entram se o SHA-256
+              bater com o registrado.
+            </span>
+          </div>
+        )}
+
+        {report && !deletedCase && !importing && (
           <div
             style={{
               padding: "0.65rem 0.85rem",
@@ -455,15 +525,6 @@ export default function CaseImportVcpModal({
                     <br />
                     {report.files.omitted_deleted?.length} evidencia(s) excluida(s) na origem, sem
                     o binario — a exclusao esta na cadeia.
-                  </>
-                )}
-                {report.conflicts?.replaceable_tombstone && (
-                  <>
-                    <br />
-                    <span style={{ color: "#92400e" }}>
-                      Este pacote substituira um caso excluido anteriormente (tombstone). A
-                      substituicao ficara registrada na cadeia de custodia.
-                    </span>
                   </>
                 )}
               </>
@@ -504,21 +565,39 @@ export default function CaseImportVcpModal({
               Validar
             </button>
           )}
-          <button
-            type="button"
-            disabled={!report?.valid || busy}
-            onClick={() => void handleImport()}
-            style={{
-              padding: "0.5rem 1rem",
-              background: report?.valid ? "#0f766e" : "#9ca3af",
-              color: "#fff",
-              border: "none",
-              borderRadius: "6px",
-              cursor: report?.valid && !busy ? "pointer" : "not-allowed",
-            }}
-          >
-            Importar na base
-          </button>
+          {deletedCase?.restorable ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleRestore()}
+              style={{
+                padding: "0.5rem 1rem",
+                background: "#b45309",
+                color: "#fff",
+                border: "none",
+                borderRadius: "6px",
+                cursor: busy ? "not-allowed" : "pointer",
+              }}
+            >
+              Restaurar Caso
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!report?.valid || busy}
+              onClick={() => void handleImport()}
+              style={{
+                padding: "0.5rem 1rem",
+                background: report?.valid ? "#0f766e" : "#9ca3af",
+                color: "#fff",
+                border: "none",
+                borderRadius: "6px",
+                cursor: report?.valid && !busy ? "pointer" : "not-allowed",
+              }}
+            >
+              Importar na base
+            </button>
+          )}
         </div>
       </div>
     </div>

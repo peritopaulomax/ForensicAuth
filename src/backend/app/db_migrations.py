@@ -1,7 +1,11 @@
 """Lightweight schema upgrades for existing databases (no Alembic revision yet)."""
 
+import logging
+
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
+
+logger = logging.getLogger(__name__)
 
 
 def ensure_password_set_column(engine: Engine) -> None:
@@ -111,50 +115,38 @@ def ensure_custody_job_fk_on_delete_set_null(engine: Engine) -> None:
 
 
 def ensure_custody_chain_sequence_column(engine: Engine) -> None:
-    """Garante coluna chain_sequence e reconcilia 1..n na ordem criptografica (sem quebrar hash)."""
-    from sqlalchemy.orm import sessionmaker
-
-    from models.custody_record import CustodyRecord
-    from services.custody_service import CustodyService
-
+    """Garante a coluna chain_sequence. Nunca reescreve elos existentes."""
     inspector = inspect(engine)
     if "custody_records" not in inspector.get_table_names():
         return
 
     columns = {c["name"] for c in inspector.get_columns("custody_records")}
+    if "chain_sequence" in columns:
+        return
     with engine.connect() as conn:
-        if "chain_sequence" not in columns:
-            conn.execute(
-                text(
-                    "ALTER TABLE custody_records ADD COLUMN chain_sequence INTEGER NOT NULL DEFAULT 0"
-                )
+        conn.execute(
+            text(
+                "ALTER TABLE custody_records ADD COLUMN chain_sequence INTEGER NOT NULL DEFAULT 0"
             )
-            conn.commit()
+        )
+        conn.commit()
+    logger.warning(
+        "custody_records.chain_sequence criada agora: cadeias anteriores ficam invalidas "
+        "na verificacao ate auditoria (nenhum elo e reescrito automaticamente)"
+    )
 
-    Session = sessionmaker(bind=engine)
-    db = Session()
-    sqlite = engine.dialect.name == "sqlite"
-    if sqlite:
-        db.execute(text("DROP TRIGGER IF EXISTS trg_custody_immutable"))
-        db.commit()
-    try:
-        CustodyService(db).reconcile_all_chain_sequence_metadata()
-        db.commit()
-    finally:
-        if sqlite:
-            db.execute(
-                text(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS trg_custody_immutable
-                    BEFORE UPDATE ON custody_records
-                    BEGIN
-                        SELECT RAISE(IGNORE);
-                    END;
-                    """
-                )
-            )
-            db.commit()
-        db.close()
+
+def ensure_custody_immutability_guards(engine: Engine) -> None:
+    """Instala os gatilhos que negam UPDATE/DELETE/TRUNCATE em custody_records."""
+    from app.custody_guards import custody_guards_installed, install_custody_guards
+
+    if "custody_records" not in inspect(engine).get_table_names():
+        return
+    with engine.begin() as conn:
+        install_custody_guards(conn)
+    with engine.connect() as conn:
+        if not custody_guards_installed(conn):
+            raise RuntimeError("Barreira de custodia ausente apos instalacao")
 
 
 def ensure_custody_signing_columns(engine: Engine) -> None:
@@ -283,7 +275,7 @@ def ensure_case_custody_seal_columns(engine: Engine) -> None:
 
 
 def ensure_case_custody_seal_values(engine: Engine) -> None:
-    """Compute and sign chain-closure seals for all existing cases that lack one."""
+    """Sela casos sem selo cuja cadeia verifica; cadeia invalida nunca e selada."""
     from sqlalchemy.orm import sessionmaker
 
     from models.case import Case
@@ -299,7 +291,21 @@ def ensure_case_custody_seal_values(engine: Engine) -> None:
         )
         service = CustodyService(db)
         for case in cases_without_seal:
-            service.update_case_custody_seal(case.id)
+            links = service.verify_chain_links(case.id)
+            if not links["valid"]:
+                logger.error(
+                    "Caso %s sem selo e com cadeia invalida (%s): selo NAO criado",
+                    case.id,
+                    links.get("reason"),
+                )
+                continue
+            sealed = service.update_case_custody_seal(case.id)
+            if sealed is not None:
+                logger.warning(
+                    "Selo de custodia criado no startup para o caso %s (%d elos)",
+                    case.id,
+                    links["records_checked"],
+                )
         db.commit()
     finally:
         db.close()

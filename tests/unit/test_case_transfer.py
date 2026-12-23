@@ -7,6 +7,7 @@ from models.analysis_job import AnalysisJob
 from models.case import Case
 from models.custody_record import CustodyRecord
 from models.evidence import Evidence
+from custody_tamper import custody_guards_disabled
 from services.case_transfer_service import CaseTransferService
 from services.custody_service import CustodyService
 
@@ -45,7 +46,8 @@ class TestCaseTransfer:
         assert pkg_report["valid"] is True, pkg_report.get("issues")
 
         case_id = sample_case.id
-        db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
+        with custody_guards_disabled(db_session):
+            db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
         db_session.query(Evidence).filter(Evidence.case_id == case_id).delete()
         db_session.query(Case).filter(Case.id == case_id).delete()
         db_session.commit()
@@ -83,22 +85,21 @@ class TestCaseTransfer:
         report = svc.validate_package(path, db=None)
         assert report["valid"] is False
 
-    def test_import_replaces_soft_deleted_tombstone(
-        self, db_session, sample_case, test_user, sample_evidence, tmp_path
+    def _deleted_case_with_package(
+        self, db_session, sample_case, test_user, sample_evidence, tmp_path, *, with_job=False
     ):
         import hashlib
 
         from services.case_deletion_service import CaseDeletionService
 
-        data = b"tombstone-roundtrip"
+        data = b"restore-roundtrip"
         sample_evidence.file_path = str(tmp_path / "ev.bin")
         Path(sample_evidence.file_path).write_bytes(data)
         sample_evidence.sha256 = hashlib.sha256(data).hexdigest()
         db_session.commit()
 
-        path = tmp_path / "tombstone.vcp.zip"
-        svc = CaseTransferService(db_session)
-        CustodyService(db_session).create_record(
+        custody = CustodyService(db_session)
+        custody.create_record(
             record_type="evidence_upload",
             case_id=sample_case.id,
             evidence_id=sample_evidence.id,
@@ -106,94 +107,195 @@ class TestCaseTransfer:
             sha256_input=sample_evidence.sha256,
             sha256_output=sample_evidence.sha256,
         )
-        svc.export_case(sample_case.id, test_user, path)
-
-        case_id = sample_case.id
-        original_protocol = sample_case.protocol_number
-        CaseDeletionService(db_session).delete_case(case_id, test_user)
-        db_session.expire_all()
-
-        pre = svc.validate_package(path, db=db_session)
-        assert pre["valid"] is True, pre.get("issues")
-        assert pre["conflicts"]["replaceable_tombstone"] is not None
-
-        result = svc.import_case(path, test_user)
-        assert result["chain_valid"] is True
-
-        restored = db_session.query(Case).filter(Case.id == case_id).one()
-        assert restored.deleted_at is None
-        assert restored.protocol_number == original_protocol
-
-        imported_rec = (
-            db_session.query(CustodyRecord)
-            .filter(
-                CustodyRecord.case_id == case_id,
-                CustodyRecord.record_type == "case_imported",
+        if with_job:
+            job = AnalysisJob(
+                id=uuid.uuid4(),
+                evidence_id=sample_evidence.id,
+                technique="ela",
+                status="completed",
+                parameters={},
+                created_by=test_user.id,
             )
-            .one()
-        )
-        assert imported_rec.details.get("replaced_tombstone") is not None
-        assert imported_rec.details["replaced_tombstone"].get("case_deleted_record_hash")
+            db_session.add(job)
+            db_session.flush()
+            custody.create_record(
+                record_type="analysis_completed",
+                case_id=sample_case.id,
+                evidence_id=sample_evidence.id,
+                job_id=job.id,
+                user_id=test_user.id,
+                details={"technique": "ela"},
+            )
 
-    def test_import_tombstone_removes_purged_jobs_before_reinsert(
+        path = tmp_path / "caso.vcp.zip"
+        CaseTransferService(db_session).export_case(sample_case.id, test_user, path)
+        protocol = sample_case.protocol_number
+        CaseDeletionService(db_session).delete_case(sample_case.id, test_user)
+        db_session.expire_all()
+        assert not Path(sample_evidence.file_path or "/nonexistent").is_file()
+        return path, protocol, data
+
+    def _restore_service(self, db_session, tmp_path):
+        from app.config import get_settings
+        from services.case_restore_service import CaseRestoreService
+
+        settings = get_settings().model_copy(
+            update={
+                "UPLOAD_DIR": str(tmp_path / "uploads"),
+                "DERIVATIVES_DIR": str(tmp_path / "derivatives"),
+            }
+        )
+        return CaseRestoreService(db_session, settings)
+
+    def test_reimport_of_deleted_case_is_refused_with_restore_hint(
+        self, db_session, sample_case, test_user, sample_evidence, tmp_path
+    ):
+        import pytest
+        from fastapi import HTTPException
+
+        path, _, _ = self._deleted_case_with_package(
+            db_session, sample_case, test_user, sample_evidence, tmp_path
+        )
+        records_before = (
+            db_session.query(CustodyRecord).filter(CustodyRecord.case_id == sample_case.id).count()
+        )
+        svc = CaseTransferService(db_session)
+
+        report = svc.validate_package(path, db=db_session)
+        assert report["valid"] is False
+        notice = report["conflicts"]["deleted_case"]
+        assert notice["restorable"] is True
+        assert notice["case_id"] == str(sample_case.id)
+        assert f"por {test_user.username}." in notice["message"]
+        assert notice["message"].startswith("Este caso já existe aqui e foi excluído em ")
+        assert notice["message"].endswith(
+            "Você pode restaurar o caso usando este mesmo pacote."
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            svc.import_case(path, test_user)
+        assert exc.value.status_code == 409
+        assert exc.value.detail["deleted_case"]["message"] == notice["message"]
+
+        assert (
+            db_session.query(CustodyRecord).filter(CustodyRecord.case_id == sample_case.id).count()
+            == records_before
+        )
+
+    def test_restore_reactivates_case_and_appends_record(
         self, db_session, sample_case, test_user, sample_evidence, tmp_path
     ):
         import hashlib
 
-        from models.analysis_job import AnalysisJob
-        from services.case_deletion_service import CaseDeletionService
-
-        data = b"tombstone-jobs"
-        sample_evidence.file_path = str(tmp_path / "ev.bin")
-        Path(sample_evidence.file_path).write_bytes(data)
-        sample_evidence.sha256 = hashlib.sha256(data).hexdigest()
-        db_session.commit()
-
-        job_id = uuid.uuid4()
-        job = AnalysisJob(
-            id=job_id,
-            evidence_id=sample_evidence.id,
-            technique="ela",
-            status="completed",
-            parameters={},
-            created_by=test_user.id,
+        path, protocol, data = self._deleted_case_with_package(
+            db_session, sample_case, test_user, sample_evidence, tmp_path, with_job=True
         )
-        db_session.add(job)
-        db_session.flush()
+        before = {
+            r.id: (r.record_hash, r.system_signature)
+            for r in db_session.query(CustodyRecord).filter(CustodyRecord.case_id == sample_case.id)
+        }
 
-        svc = CaseTransferService(db_session)
-        CustodyService(db_session).create_record(
-            record_type="evidence_upload",
-            case_id=sample_case.id,
-            evidence_id=sample_evidence.id,
-            user_id=test_user.id,
-            sha256_input=sample_evidence.sha256,
-            sha256_output=sample_evidence.sha256,
+        result = self._restore_service(db_session, tmp_path).restore_case(
+            sample_case.id, path, test_user
         )
-        CustodyService(db_session).create_record(
-            record_type="analysis_completed",
-            case_id=sample_case.id,
-            evidence_id=sample_evidence.id,
-            job_id=job.id,
-            user_id=test_user.id,
-            sha256_output=sample_evidence.sha256,
-            details={"technique": "ela"},
-        )
-
-        path = tmp_path / "tombstone-jobs.vcp.zip"
-        svc.export_case(sample_case.id, test_user, path)
-
-        case_id = sample_case.id
-        CaseDeletionService(db_session).delete_case(case_id, test_user)
-        db_session.expire_all()
-        assert (
-            db_session.query(AnalysisJob).filter(AnalysisJob.id == job_id).count() == 1
-        )
-
-        result = svc.import_case(path, test_user)
         assert result["chain_valid"] is True
-        restored_job = db_session.query(AnalysisJob).filter(AnalysisJob.id == job_id).one()
-        assert restored_job.status in ("completed", "purged")
+        assert result["evidences_restored"] == 1
+        assert result["analysis_results_not_restored"] == 1
+
+        db_session.expire_all()
+        case = db_session.query(Case).filter(Case.id == sample_case.id).one()
+        assert case.deleted_at is None
+        assert case.protocol_number == protocol
+        assert case.status == "aberto"
+
+        ev = db_session.query(Evidence).filter(Evidence.id == sample_evidence.id).one()
+        assert ev.deleted_at is None
+        assert hashlib.sha256(Path(ev.file_path).read_bytes()).hexdigest() == ev.sha256
+        assert Path(ev.file_path).read_bytes() == data
+
+        chain = (
+            db_session.query(CustodyRecord)
+            .filter(CustodyRecord.case_id == sample_case.id)
+            .order_by(CustodyRecord.chain_sequence)
+            .all()
+        )
+        assert [r.record_type for r in chain] == [
+            "evidence_upload",
+            "analysis_completed",
+            "case_deleted",
+            "case_restored",
+        ]
+        for r in chain[:-1]:
+            assert before[r.id] == (r.record_hash, r.system_signature)
+        assert chain[-1].details["case_deleted_record_hash"] == chain[-2].record_hash
+        assert CustodyService(db_session).verify_chain(sample_case.id)["valid"] is True
+
+    def test_restore_rejects_package_with_altered_file(
+        self, db_session, sample_case, test_user, sample_evidence, tmp_path
+    ):
+        import shutil
+        import zipfile
+
+        import pytest
+        from fastapi import HTTPException
+
+        path, _, _ = self._deleted_case_with_package(
+            db_session, sample_case, test_user, sample_evidence, tmp_path
+        )
+        sha = db_session.query(Evidence).filter(Evidence.id == sample_evidence.id).one().sha256
+        altered = tmp_path / "alterado.vcp.zip"
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(altered, "w") as dst:
+            for item in src.infolist():
+                payload = b"outro conteudo" if item.filename == f"files/{sha}" else src.read(item)
+                dst.writestr(item, payload)
+
+        records_before = (
+            db_session.query(CustodyRecord).filter(CustodyRecord.case_id == sample_case.id).count()
+        )
+        with pytest.raises(HTTPException) as exc:
+            self._restore_service(db_session, tmp_path).restore_case(
+                sample_case.id, altered, test_user
+            )
+        assert exc.value.status_code == 422
+        assert exc.value.detail["hash_mismatch"][0]["expected"] == sha
+
+        case = db_session.query(Case).filter(Case.id == sample_case.id).one()
+        assert case.deleted_at is not None
+        assert (
+            db_session.query(CustodyRecord).filter(CustodyRecord.case_id == sample_case.id).count()
+            == records_before
+        )
+        upload_dir = tmp_path / "uploads" / str(sample_case.id)
+        assert not upload_dir.exists() or not any(upload_dir.iterdir())
+        shutil.rmtree(tmp_path / "uploads", ignore_errors=True)
+
+    def test_restore_rejects_package_of_other_case(
+        self, db_session, sample_case, test_user, sample_evidence, tmp_path
+    ):
+        import json
+        import zipfile
+
+        import pytest
+        from fastapi import HTTPException
+
+        path, _, _ = self._deleted_case_with_package(
+            db_session, sample_case, test_user, sample_evidence, tmp_path
+        )
+        other = tmp_path / "outro.vcp.zip"
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(other, "w") as dst:
+            for item in src.infolist():
+                payload = src.read(item)
+                if item.filename == "case/case.json":
+                    case_json = json.loads(payload)
+                    case_json["id"] = str(uuid.uuid4())
+                    payload = json.dumps(case_json).encode()
+                dst.writestr(item, payload)
+
+        with pytest.raises(HTTPException) as exc:
+            self._restore_service(db_session, tmp_path).restore_case(
+                sample_case.id, other, test_user
+            )
+        assert exc.value.status_code == 422
 
     def test_import_creates_stub_jobs_for_custody_refs(
         self, db_session, sample_case, test_user, sample_evidence, tmp_path
@@ -234,7 +336,8 @@ class TestCaseTransfer:
         svc.export_case(sample_case.id, test_user, path)
 
         case_id = sample_case.id
-        db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
+        with custody_guards_disabled(db_session):
+            db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
         db_session.query(AnalysisJob).filter(AnalysisJob.id == job_id).delete()
         db_session.query(Evidence).filter(Evidence.case_id == case_id).delete()
         db_session.query(Case).filter(Case.id == case_id).delete()
@@ -383,7 +486,8 @@ class TestCaseTransfer:
         case_id = sample_case.id
         deleted_id = deleted.id
         active_id = sample_evidence.id
-        db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
+        with custody_guards_disabled(db_session):
+            db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
         db_session.query(Evidence).filter(Evidence.case_id == case_id).delete()
         db_session.query(Case).filter(Case.id == case_id).delete()
         db_session.commit()
@@ -490,7 +594,8 @@ class TestCaseTransfer:
         closure_id = closure.id
         record_id = record.id
         db_session.query(CaseClosure).filter(CaseClosure.case_id == case_id).delete()
-        db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
+        with custody_guards_disabled(db_session):
+            db_session.query(CustodyRecord).filter(CustodyRecord.case_id == case_id).delete()
         db_session.query(Evidence).filter(Evidence.case_id == case_id).delete()
         db_session.query(Case).filter(Case.id == case_id).delete()
         db_session.commit()

@@ -5,43 +5,14 @@ import json
 import threading
 import uuid
 from collections import defaultdict
-from contextlib import contextmanager
-from copy import copy
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Optional
 
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 _CASE_CHAIN_LOCKS: dict[uuid.UUID, threading.RLock] = defaultdict(threading.RLock)
 _CASE_LOCKS_GUARD = threading.Lock()
-
-_SQLITE_CUSTODY_TRIGGER = """
-CREATE TRIGGER IF NOT EXISTS trg_custody_immutable
-BEFORE UPDATE ON custody_records
-BEGIN
-    SELECT RAISE(IGNORE);
-END;
-"""
-
-
-@contextmanager
-def _allow_custody_record_updates(db: Session) -> Iterator[None]:
-    """SQLite: permite UPDATE controlado (re-assinatura / reconciliacao)."""
-    bind = db.get_bind()
-    sqlite = bind is not None and bind.dialect.name == "sqlite"
-    if sqlite:
-        db.execute(text("DROP TRIGGER IF EXISTS trg_custody_immutable"))
-        db.flush()
-    try:
-        yield
-        if sqlite:
-            db.flush()
-    finally:
-        if sqlite:
-            db.execute(text(_SQLITE_CUSTODY_TRIGGER))
-
 
 from models.case import Case
 from models.custody_record import CustodyRecord
@@ -104,11 +75,6 @@ class CustodyService:
         }
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-    def _hash_with_sequence(self, record: CustodyRecord, sequence: int) -> str:
-        trial = copy(record)
-        trial.chain_sequence = sequence
-        return self._compute_hash(trial)
 
     def _record_hash_matches(self, record: CustodyRecord) -> bool:
         if record.record_hash == self._compute_hash(record):
@@ -278,38 +244,6 @@ class CustodyService:
 
         return ordered, None, []
 
-    def _rebuild_case_chain_linear(self, case_id: uuid.UUID, records: list[CustodyRecord]) -> Dict[str, Any]:
-        """Reconstroi encadeamento linear por timestamp (corrige genesis paralelo / orfaos).
-
-        Recalcula record_hash e assinatura Ed25519 de cada elo. Usado apenas quando a
-        estrutura criptografica ficou inconsistente por condicao de corrida na criacao
-        ou migracao legada de chain_sequence — nao para mascarar adulteracao detectada
-        em verify_chain apos reparo.
-        """
-        if not records:
-            return {"case_id": str(case_id), "rebuilt": 0, "ok": True, "mode": "linear_rebuild"}
-
-        sorted_records = sorted(records, key=lambda r: (r.timestamp or "", str(r.id)))
-        signing = CustodySigningService()
-        prev_hash: str | None = None
-
-        for idx, record in enumerate(sorted_records, start=1):
-            record.chain_sequence = idx
-            record.previous_record_hash = prev_hash
-            record.record_hash = self._compute_hash(record)
-            signed = signing.sign_digest_hex(record.record_hash)
-            record.system_signature = signed["signature_b64"]
-            record.signing_key_id = signed["signing_key_id"]
-            prev_hash = record.record_hash
-
-        return {
-            "case_id": str(case_id),
-            "rebuilt": len(sorted_records),
-            "ok": True,
-            "mode": "linear_rebuild",
-            "reason": "parallel_genesis_or_orphans",
-        }
-
     def _find_chain_tail(self, records: list[CustodyRecord]) -> CustodyRecord | None:
         """Ultimo elo: record_hash nao referenciado como previous de outro registro."""
         if not records:
@@ -428,7 +362,25 @@ class CustodyService:
         }
 
     def verify_chain(self, case_id: uuid.UUID) -> Dict[str, Any]:
-        """Verificacao estrita: estrutura, sequencia 1..n, encadeamento e hash."""
+        """Verificacao estrita: estrutura, sequencia 1..n, encadeamento, hash e selo."""
+        result = self.verify_chain_links(case_id)
+        if not result["valid"]:
+            return result
+
+        seal_check = self.verify_case_custody_seal(case_id)
+        if not seal_check["valid"]:
+            return {
+                "valid": False,
+                "records_checked": result["records_checked"],
+                "first_invalid": None,
+                "reason": f"custody_seal_invalid:{seal_check.get('reason', 'unknown')}",
+                "seal_details": seal_check,
+            }
+
+        return {**result, "seal_valid": True}
+
+    def verify_chain_links(self, case_id: uuid.UUID) -> Dict[str, Any]:
+        """Estrutura, sequencia 1..n, encadeamento e hash de cada elo (sem o selo)."""
         records = (
             self.db.query(CustodyRecord)
             .filter(CustodyRecord.case_id == case_id)
@@ -479,85 +431,11 @@ class CustodyService:
                 }
             prev_hash = record.record_hash
 
-        seal_check = self.verify_case_custody_seal(case_id)
-        if not seal_check["valid"]:
-            return {
-                "valid": False,
-                "records_checked": len(records),
-                "first_invalid": None,
-                "reason": f"custody_seal_invalid:{seal_check.get('reason', 'unknown')}",
-                "seal_details": seal_check,
-            }
-
         return {
             "valid": True,
             "records_checked": len(records),
             "first_invalid": None,
-            "seal_valid": True,
         }
-
-    def _sequence_assignable(self, record: CustodyRecord, sequence: int) -> bool:
-        if int(record.chain_sequence or 0) == sequence and self._record_hash_matches(record):
-            return True
-        if record.record_hash == self._hash_with_sequence(record, sequence):
-            return True
-        if record.record_hash == self._compute_hash_legacy_no_sequence(record):
-            return True
-        return False
-
-    def reconcile_chain_sequence_metadata(self, case_id: uuid.UUID) -> Dict[str, Any]:
-        """Alinha cadeia: sequencia por hash ou reconstituicao linear se orfaos/genesis duplo."""
-        records = (
-            self.db.query(CustodyRecord)
-            .filter(CustodyRecord.case_id == case_id)
-            .all()
-        )
-        ordered, structure_reason, orphans = self._build_chain_ordered_list(records)
-
-        if structure_reason == "invalid_genesis" or orphans:
-            return self._rebuild_case_chain_linear(case_id, records)
-
-        assert ordered is not None
-        pending: list[tuple[CustodyRecord, int]] = []
-        for idx, record in enumerate(ordered, start=1):
-            if int(record.chain_sequence or 0) == idx:
-                if not self._record_hash_matches(record):
-                    return self._rebuild_case_chain_linear(case_id, records)
-                continue
-            if not self._sequence_assignable(record, idx):
-                return self._rebuild_case_chain_linear(case_id, records)
-            pending.append((record, idx))
-
-        for record, idx in pending:
-            record.chain_sequence = idx
-
-        return {
-            "case_id": str(case_id),
-            "updated": len(pending),
-            "ok": True,
-            "reason": None,
-            "mode": "sequence_metadata",
-        }
-
-    def reconcile_all_chain_sequence_metadata(self) -> Dict[str, Any]:
-        """Reconcilia cadeia em todos os casos (startup/migracao)."""
-        case_ids = [row[0] for row in self.db.query(CustodyRecord.case_id).distinct().all()]
-        summary = {
-            "cases": len(case_ids),
-            "updated_total": 0,
-            "rebuilt_total": 0,
-            "failed": [],
-        }
-        for case_id in case_ids:
-            result = self.reconcile_chain_sequence_metadata(case_id)
-            if result.get("ok"):
-                if result.get("mode") == "linear_rebuild":
-                    summary["rebuilt_total"] += int(result.get("rebuilt", 0))
-                else:
-                    summary["updated_total"] += int(result.get("updated", 0))
-            else:
-                summary["failed"].append(result)
-        return summary
 
     def recompute_job_hash(self, job_id: uuid.UUID) -> Dict[str, Any]:
         """Recompute artifact/result hashes for a completed analysis job."""

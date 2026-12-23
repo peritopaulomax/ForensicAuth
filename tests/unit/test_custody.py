@@ -3,8 +3,10 @@
 import uuid
 
 import pytest
-from sqlalchemy import update, text
+from sqlalchemy import update
+from sqlalchemy.exc import DatabaseError
 
+from custody_tamper import custody_guards_disabled
 from models.custody_record import CustodyRecord
 
 import base64
@@ -15,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import services.custody_signing_service as signing_module
 from services.custody_narrative_report import CustodyNarrativeReportService
-from services.custody_service import CustodyService, _allow_custody_record_updates
+from services.custody_service import CustodyService
 from services.custody_signing_service import CustodySigningService, _load_or_create_dev_key, dev_signing_key_path
 from services.forensic_integrity_service import ForensicIntegrityService
 
@@ -129,21 +131,10 @@ class TestCustodyService:
             details={"n": 2},
         )
 
-        db_session.execute(text("DROP TRIGGER IF EXISTS trg_custody_immutable"))
-        second.previous_record_hash = "0" * 64
-        second.record_hash = service._compute_hash(second)
+        with custody_guards_disabled(db_session):
+            second.previous_record_hash = "0" * 64
+            second.record_hash = service._compute_hash(second)
         db_session.commit()
-        db_session.execute(
-            text(
-                """
-                CREATE TRIGGER IF NOT EXISTS trg_custody_immutable
-                BEFORE UPDATE ON custody_records
-                BEGIN
-                    SELECT RAISE(IGNORE);
-                END;
-                """
-            )
-        )
 
         result = service.verify_chain(sample_case.id)
         assert result["valid"] is False
@@ -169,16 +160,12 @@ class TestCustodyService:
             )
             records.append(r)
 
-        # Temporarily drop immutability trigger so we can simulate tampering
-        db_session.execute(text("DROP TRIGGER IF EXISTS trg_custody_immutable"))
-        db_session.commit()
-
-        # Tamper second record
-        db_session.execute(
-            update(CustodyRecord)
-            .where(CustodyRecord.id == records[1].id)
-            .values(record_hash=" tampered_hash_123 ")
-        )
+        with custody_guards_disabled(db_session):
+            db_session.execute(
+                update(CustodyRecord)
+                .where(CustodyRecord.id == records[1].id)
+                .values(record_hash=" tampered_hash_123 ")
+            )
         db_session.commit()
 
         result = service.verify_chain(sample_case.id)
@@ -191,7 +178,7 @@ class TestCustodyService:
         assert result["first_invalid"] in {str(r.id) for r in records}
 
     def test_immutability(self, db_session, sample_case, test_user):
-        """TU-CUST-005: UPDATE on custody_records should fail or affect 0 rows."""
+        """TU-CUST-005: UPDATE em custody_records e negado pelo banco."""
         from services.custody_service import CustodyService
         service = CustodyService(db_session)
         record = service.create_record(
@@ -201,14 +188,12 @@ class TestCustodyService:
             details={},
         )
 
-        result = db_session.execute(
-            update(CustodyRecord)
-            .where(CustodyRecord.id == record.id)
-            .values(record_hash="hacked")
-        )
-
-        # Either raises exception or affects 0 rows depending on implementation
-        assert result.rowcount == 0 or result.rowcount is None
+        with pytest.raises(DatabaseError):
+            db_session.execute(
+                update(CustodyRecord)
+                .where(CustodyRecord.id == record.id)
+                .values(record_hash="hacked")
+            )
 
     def test_recompute_reproducible(self, db_session, sample_case, test_user, sample_evidence):
         """TU-CUST-006: Recomputed job hash matches original."""
@@ -279,20 +264,9 @@ class TestCustodyService:
             details={},
         )
 
-        db_session.execute(text("DROP TRIGGER IF EXISTS trg_custody_immutable"))
-        second.chain_sequence = 99
+        with custody_guards_disabled(db_session):
+            second.chain_sequence = 99
         db_session.commit()
-        db_session.execute(
-            text(
-                """
-                CREATE TRIGGER IF NOT EXISTS trg_custody_immutable
-                BEFORE UPDATE ON custody_records
-                BEGIN
-                    SELECT RAISE(IGNORE);
-                END;
-                """
-            )
-        )
 
         result = service.verify_chain(sample_case.id)
         assert result["valid"] is False
@@ -363,7 +337,8 @@ class TestCustodyService:
             .order_by(CustodyRecord.chain_sequence.desc())
             .first()
         )
-        db_session.delete(last)
+        with custody_guards_disabled(db_session):
+            db_session.delete(last)
         db_session.commit()
 
         result = service.verify_chain(sample_case.id)
@@ -460,7 +435,7 @@ class TestDevSigningKeyPersist:
             user_id=test_user.id,
             details={},
         )
-        with _allow_custody_record_updates(db_session):
+        with custody_guards_disabled(db_session):
             record = (
                 db_session.query(CustodyRecord)
                 .filter_by(case_id=sample_case.id)

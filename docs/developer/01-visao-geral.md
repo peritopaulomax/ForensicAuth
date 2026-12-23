@@ -130,8 +130,8 @@ flowchart LR
 
 - **Função:** Log append-only encadeado por SHA-256 + assinatura Ed25519 por elo.
 - **Código:** `custody_service.py`, `custody_signing_service.py`, `CustodyPanel.tsx`.
-- **Tipos de registro (exemplos):** `evidence_upload`, `evidence_deleted`, `derivative_saved`, `case_shared`, `case_closed`, `case_deleted`, `case_imported`. Jobs concluídos não geram elo automático.
-- **Imutabilidade:** updates bloqueados (trigger SQLite em dev; política equivalente em PG).
+- **Tipos de registro (exemplos):** `evidence_upload`, `evidence_deleted`, `derivative_saved`, `case_shared`, `case_closed`, `case_deleted`, `case_restored`, `case_imported`. Jobs concluídos não geram elo automático.
+- **Imutabilidade:** gatilhos no banco negam `UPDATE`/`DELETE` em SQLite e PostgreSQL (`app/custody_guards.py`); o startup nunca reescreve elos.
 - **Exclusão:** soft-delete auditado; derivados só caem por opt-in e apenas quando todos os insumos ativos estão no escopo (`evidence_dependents.py`). Motivo em `details.deletion_reason`.
 
 ### Bloco F — Ciclo de vida e colaboração

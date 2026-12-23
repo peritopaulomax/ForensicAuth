@@ -213,6 +213,18 @@ def assert_can_delete_case(case: Case, user: User) -> None:
     )
 
 
+def assert_can_restore_case(case: Case, user: User) -> None:
+    """Mesma regra da exclusao: admin ou perito que criou o caso."""
+    if user.role == "admin":
+        return
+    if case.created_by == user.id:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Sem permissao para restaurar este caso",
+    )
+
+
 def get_accessible_evidence(db: Session, evidence_id: uuid.UUID, user: User):
     """Fetch evidence if its parent case is accessible to the user."""
     evidence = (

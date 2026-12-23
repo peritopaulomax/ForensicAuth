@@ -30,6 +30,7 @@ _RECORD_TYPE_PT: dict[str, str] = {
     "case_reopened": "Caso reaberto",
     "case_closure_signed": "Assinatura de fechamento",
     "case_deleted": "Caso excluido",
+    "case_restored": "Caso restaurado",
     "report_generated": "Laudo gerado",
     "custody_signing_repair": "Correcao de assinaturas do sistema",
     "case_imported": "Caso importado de outra instancia",
@@ -325,6 +326,13 @@ class CustodyNarrativeReportService:
                 paragraphs.append(
                     f"{actor} assinou digitalmente o manifesto de fechamento do caso (Ed25519)."
                 )
+
+        elif rec.record_type == "case_restored":
+            n = len(details.get("evidences_restored") or [])
+            paragraphs.append(
+                f"{actor} restaurou o caso excluido. {n} arquivo(s) voltaram do pacote VCP com "
+                f"SHA-256 conferido contra a cadeia; os elos anteriores permanecem inalterados."
+            )
 
         elif rec.record_type == "custody_signing_repair":
             n = details.get("records_resigned", "?")

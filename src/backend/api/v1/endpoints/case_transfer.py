@@ -15,6 +15,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from models.case import Case
 from models.user import User
+from services.case_restore_service import CaseRestoreService
 from services.case_transfer_service import CaseTransferService
 
 router = APIRouter()
@@ -69,6 +70,24 @@ async def validate_case_vcp(
     tmp_path = await _save_upload_to_temp(file)
     try:
         return CaseTransferService(db).validate_package(tmp_path, db=db)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+@router.post("/cases/{case_id}/restore")
+async def restore_case_vcp(
+    case_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Desfaz a exclusao do caso; o VCP so devolve os arquivos (SHA-256 conferido)."""
+    tmp_path = await _save_upload_to_temp(file)
+    try:
+        return CaseRestoreService(db).restore_case(case_id, tmp_path, current_user)
+    except Exception:
+        db.rollback()
+        raise
     finally:
         tmp_path.unlink(missing_ok=True)
 

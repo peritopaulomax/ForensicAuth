@@ -36,7 +36,8 @@
 - **Funcao**: Tentar UPDATE em custody_records
 - **Setup**: Registro existente
 - **Acao**: `session.execute(update(CustodyRecord).values(...))`
-- **Saida esperada**: Falha ou nenhuma linha afetada (depende da implementacao: trigger, permissao, ou ORM read-only)
+- **Saida esperada**: `DatabaseError` levantado pelo gatilho (UPDATE e DELETE; nao basta afetar 0 linhas)
+- **Complementos**: `tests/unit/test_custody_db_immutability.py` (SQLite), `tests/integration/test_custody_guards_postgres.py` (PostgreSQL real, `FORENSICAUTH_TEST_POSTGRES_URL`), `tests/unit/test_custody_startup_reconcile.py` (restart nao oculta adulteracao)
 
 ### TU-CUST-006: Reexecucao reprodutivel
 - **Funcao**: `CustodyService.recompute_job_hash(job_id)`

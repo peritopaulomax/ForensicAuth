@@ -317,6 +317,7 @@ Abas: **Evidências** | **Análises** | **Derivados** | **Custódia**
 | Transferência VCP | `case_transfer_service.py` | Export/import Verification Case Package |
 | Bridge Peritus | `peritus_bridge_service.py` (+ `peritus_*`) | Import/export formato legado Peritus |
 | Exclusão de caso | `case_deletion_service.py` | Soft-delete + tombstone |
+| Restauração de caso | `case_restore_service.py` | Desfaz exclusão; arquivos do VCP com SHA-256 conferido |
 | Exclusão de evidência | `evidence_service.delete_evidence_batch` | Lote, cascata opt-in, resultado por item |
 | Dependentes de derivação | `evidence_dependents.py` | Índice reverso insumo → derivado (`exclusive`) |
 | Relatório narrativo | `custody_narrative_report.py` | HTML/MD da cadeia |
@@ -356,9 +357,10 @@ Rotas finas: validar entrada → chamar service → schema Pydantic de resposta.
 
 ### Imutabilidade
 
-- **Produção:** política no banco (sem UPDATE/DELETE em `custody_records`)
-- **SQLite dev:** trigger `trg_custody_immutable` bloqueia UPDATE
-- Exceções controladas: `_allow_custody_record_updates` (re-assinatura administrativa, import VCP)
+- **Banco:** gatilhos de `app/custody_guards.py` negam `UPDATE`/`DELETE` (e `TRUNCATE` no PostgreSQL), instalados pelo Alembic e pelo startup. Não há exceção no código da aplicação: nada reescreve, reassina ou apaga elos.
+- **Correções** entram como elo novo (ex.: `case_restored`), nunca como alteração de elo existente.
+- **Testes** que simulam adulteração usam `tests/unit/custody_tamper.py` (atacante que remove a barreira).
+- **Auditoria:** `tools/audit_custody_chains.py` (somente leitura).
 
 ### Verificações expostas na UI
 
@@ -380,7 +382,9 @@ Rotas finas: validar entrada → chamar service → schema Pydantic de resposta.
 └── files/{sha256}            # binários
 ```
 
-Importação: `validate_package` (dry-run) → conflitos (caso ativo vs tombstone) → `import_case` → registro `case_imported`.
+Importação: `validate_package` (dry-run) → conflitos (caso ativo, protocolo, caso excluído aqui) → `import_case` → registro `case_imported`.
+
+Caso excluído nesta instância não é reimportado: `POST /cases/{id}/restore` (`case_restore_service.py`) desfaz a exclusão com o mesmo pacote e grava `case_restored`.
 
 Ver spec completa: [`12-module-case-transfer.md`](../specs/modules/12-module-case-transfer.md).
 

@@ -78,6 +78,19 @@ sha256sum "backup/releases/v${VER}/forensicauth-app-v${VER}.tar.gz" > "backup/re
 ~/miniconda3/envs/forensicauth/bin/pip freeze > "backup/releases/v${VER}/gpu-conda-pip-freeze-v${VER}.txt"
 ```
 
+### Auditoria da cadeia de custódia (obrigatória)
+
+A partir da revisão `20261223_custody_guard`, o startup instala gatilhos que negam `UPDATE`/`DELETE`/`TRUNCATE` em `custody_records` e **não reconstrói nem reassina** cadeias. Se a barreira não ficar ativa, a API não sobe (veja o log de `forensicauth-app-prod`).
+
+Logo após a subida (2.4), rode a auditoria somente leitura e arquive o relatório junto da versão:
+
+```bash
+docker exec forensicauth-app-prod python tools/audit_custody_chains.py --json /tmp/custody-audit.json
+docker cp forensicauth-app-prod:/tmp/custody-audit.json "backup/releases/v${VER}/custody-audit-v${VER}.json"
+```
+
+Código de saída 0 = todos os casos `ok`. Qualquer outra situação (`links_invalid`, `seal_last_record_mismatch`, `seal_invalid`, `signatures_invalid`) **não deve ser "consertada"**: compare com o dump `db-pre-v${VER}.sql.gz` e com VCPs exportados antes, e trate como incidente. `seal_missing` só aparece se o startup não pôde selar (cadeia inválida); o log informa cada selo criado.
+
 ### Pesos (`models/`) e referência (`reference_data/`)
 
 Essas pastas ficam fora do Git e fora do Docker (montadas como volume na PROD-1 e vistas via NFS pela PROD-2).
@@ -136,6 +149,8 @@ Se algo falhar logo após o deploy da `vX.Y.Z`, volte para `vANT` (ex.: `v0.1.0`
    sudo systemctl restart forensicauth-gpu-prod1-3090.service forensicauth-gpu-prod1-ada.service
    ```
    *(Se a versão nova alterou schema do banco, restaure também `backup/releases/v${VER}/db-pre-v${VER}.sql.gz` antes de subir a API.)*
+
+   *Voltando para versão anterior a `20261223_custody_guard`:* os gatilhos de custódia continuam no banco. A versão antiga ainda tem a reconciliação de startup que reassinava cadeias inconsistentes; com os gatilhos, essa reescrita é negada e a API antiga **não sobe** se houver cadeia inconsistente. Isso é proteção, não defeito: não remova os gatilhos para forçar a subida. Investigue o caso apontado pela auditoria.
 2. **PROD-2:**
    ```bash
    ANT=0.1.0

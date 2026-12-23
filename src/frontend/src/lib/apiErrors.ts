@@ -7,6 +7,7 @@ function formatConflictDetail(detail: Record<string, unknown>): string {
       if (c && typeof c === "object") {
         const o = c as Record<string, unknown>;
         if (o.type === "case_id_exists") return "Ja existe um caso ativo com o mesmo ID";
+        if (o.type === "case_deleted_here" && typeof o.message === "string") return o.message;
         if (o.type === "protocol_exists") {
           return `Protocolo em uso: ${o.protocol_number ?? ""}`;
         }
