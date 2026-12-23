@@ -3,6 +3,7 @@ import {
   applyTemplate,
   approveTemplate,
   createTemplate,
+  listTemplateModels,
   listTemplates,
   newTemplateVersion,
   returnTemplate,
@@ -13,10 +14,12 @@ import {
   type HexTemplate,
   type OverlayField,
   type PathItem,
+  type TemplateModelFile,
 } from "./hexApi";
 import type { ByteCache } from "./hexData";
 import { hx } from "./hexFormat";
-import { FIELD_CATEGORIES, fromKsy, recordSize, suggestType, toKsy, type TplField, type TplTable } from "./templateModel";
+import { buildSegments, segmentAt } from "./segments";
+import { FIELD_CATEGORIES, decodeKsy, fromKsy, ksyName, recordSize, suggestType, toKsy, type TplField, type TplTable } from "./templateModel";
 import type { TreeModel } from "./treeModel";
 
 export const STATUS_TEXT: Record<HexTemplate["status"], string> = {
@@ -25,12 +28,6 @@ export const STATUS_TEXT: Record<HexTemplate["status"], string> = {
   approved: "Aprovado",
   returned: "Devolvido",
 };
-
-interface Leaf {
-  start: number;
-  end: number;
-  node: HexNode;
-}
 
 interface Options {
   evidenceId: string;
@@ -61,7 +58,7 @@ function remap(nodes: HexNode[], row: HexTemplate | undefined): HexNode[] {
       parent_id: n.parent_id == null ? null : -n.parent_id,
       children_count: childCount.get(n.id) ?? 0,
       category: leaf ? FIELD_CATEGORIES[index % FIELD_CATEGORIES.length] : n.category,
-      help: approved ? "Lido por template aprovado." : "Lido por template não aprovado.",
+      help: [n.help, approved ? "Lido por template aprovado." : "Lido por template não aprovado."].filter(Boolean).join(" "),
       spec_ref: "",
     };
   });
@@ -86,6 +83,9 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
   const [applied, setApplied] = useState<HexNode[]>([]);
   const [applyError, setApplyError] = useState("");
   const [banner, setBanner] = useState<string | null>(null);
+  const [stopReason, setStopReason] = useState("");
+  const [importError, setImportError] = useState("");
+  const [models, setModels] = useState<TemplateModelFile[]>([]);
   const [busy, setBusy] = useState(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
 
@@ -108,6 +108,8 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
 
   useEffect(() => {
     void refresh();
+    // Sem os modelos a aba continua útil: a lista só não aparece.
+    listTemplateModels().then(setModels, () => undefined);
   }, [refresh]);
 
   // Trocar de evidência desliga o template aplicado.
@@ -116,6 +118,7 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
     setActiveId(null);
     setApplied([]);
     setBanner(null);
+    setStopReason("");
     setApplyError("");
   }, [evidenceId]);
 
@@ -130,6 +133,7 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
       activeRef.current = id;
       setActiveId(id);
       setApplyError("");
+      setStopReason("");
       if (!id) {
         setApplied([]);
         setBanner(null);
@@ -143,6 +147,7 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
         tree?.setExtra(mapped.length ? mapped : null);
         setApplied(mapped);
         setBanner(res.banner);
+        setStopReason(res.partial ? res.stop_reason || "A leitura parou antes do fim do template." : "");
         const first = firstField(mapped);
         if (first && switched) onReveal?.(first);
         return first;
@@ -156,41 +161,28 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
     [evidenceId, templates, tree, onReveal],
   );
 
-  const leaves: Leaf[] = useMemo(() => {
+  const index = useMemo(() => new Map(applied.map((n) => [n.id, n])), [applied]);
+
+  // Campos podem se sobrepor (segmento e seção de um executável): vale o menor em cada byte.
+  const segments = useMemo(() => {
     const kids = new Set(applied.map((n) => n.parent_id));
-    return applied
-      .filter((n) => n.parent_id != null && !kids.has(n.id) && n.ranges.length)
-      .map((n) => ({ start: n.ranges[0][0], end: n.ranges[0][0] + n.ranges[0][1], node: n }))
-      .sort((a, b) => a.start - b.start);
+    return buildSegments(
+      applied.filter((n) => n.parent_id != null && !kids.has(n.id) && n.ranges.length).map((n) => ({ ranges: n.ranges, value: n })),
+    );
   }, [applied]);
 
   const pathOf = useCallback(
     (node: HexNode): PathItem[] => {
       const out: PathItem[] = [];
-      const index = new Map(applied.map((n) => [n.id, n]));
       for (let n: HexNode | undefined = node; n; n = n.parent_id != null ? index.get(n.parent_id) : undefined) {
         out.unshift({ id: n.id, name: n.label });
       }
       return out;
     },
-    [applied],
+    [index],
   );
 
-  const leafAt = useCallback(
-    (o: number): HexNode | null => {
-      let lo = 0;
-      let hi = leaves.length - 1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        const leaf = leaves[mid];
-        if (o < leaf.start) hi = mid - 1;
-        else if (o >= leaf.end) lo = mid + 1;
-        else return leaf.node;
-      }
-      return null;
-    },
-    [leaves],
-  );
+  const leafAt = useCallback((o: number): HexNode | null => segmentAt(segments, o), [segments]);
 
   const fieldAt = useCallback(
     (o: number): OverlayField | null => {
@@ -255,6 +247,35 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
       }
     },
     [templates, refresh, apply, say, userId],
+  );
+
+  /** Cria a partir de um .ksy pronto e já usa no arquivo aberto. O erro fica na aba, com a linha. */
+  const createFrom = useCallback(
+    async (name: string, source: string) => {
+      setImportError("");
+      try {
+        const row = await createTemplate(name, source);
+        const list = await refresh();
+        setEditingId(row.id);
+        await apply(row.id, list ?? undefined);
+        say("Template criado em rascunho e aplicado a este arquivo");
+      } catch (err) {
+        setImportError(`${name}: ${toHexError(err).message}`);
+      }
+    },
+    [refresh, apply, say],
+  );
+
+  const importFile = useCallback(
+    async (file: File) => {
+      if (file.size > 512 * 1024) {
+        setImportError(`${file.name}: acima de 512 KB`);
+        return;
+      }
+      const source = decodeKsy(new Uint8Array(await file.arrayBuffer()));
+      await createFrom(ksyName(source, file.name), source);
+    },
+    [createFrom],
   );
 
   /** Fluxo principal: seleção vira campo; lacuna até ela vira intervalo_N. */
@@ -324,6 +345,11 @@ export function useHexTemplates({ evidenceId, userId, isAdmin, tree, bytes, say,
     applied,
     banner,
     applyError,
+    stopReason,
+    importError,
+    models,
+    createFrom,
+    importFile,
     busy,
     isAdmin,
     mine,

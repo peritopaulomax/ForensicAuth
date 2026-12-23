@@ -953,6 +953,11 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
               . <b>Não aprovado</b>: a marca aparece em toda saída
             </>
           ) : null}
+          {templates.stopReason ? (
+            <>
+              . <b>Leitura incompleta</b>: {templates.stopReason}
+            </>
+          ) : null}
         </span>
         <button type="button" className="b" onClick={() => void templates.apply(null)}>
           Desligar

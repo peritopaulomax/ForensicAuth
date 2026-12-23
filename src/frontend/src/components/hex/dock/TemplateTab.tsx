@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { HexTemplate } from "../hexApi";
 import type { ByteCache } from "../hexData";
 import { hx } from "../hexFormat";
@@ -7,6 +7,7 @@ import {
   MAX_REPEAT,
   TYPE_NAME,
   TYPE_SIZE,
+  downloadKsy,
   fieldSize,
   readValue,
   recordSize,
@@ -33,6 +34,7 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
   const [name, setName] = useState("");
   const [reason, setReason] = useState("");
   const [returning, setReturning] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
   const row = t.editing ?? (t.templates.find((x) => x.id === t.activeId) || null);
   const table = row ? t.table && t.editing?.id === row.id ? t.table : null : null;
   const textOnly = !!row && !table;
@@ -94,11 +96,50 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
         <button type="button" className="b pri" style={{ height: 34 }} onClick={() => void t.create(selStart)}>
           Novo template
         </button>
+        <button type="button" className="b" style={{ height: 34 }} onClick={() => picker.current?.click()}>
+          Importar .ksy
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          accept=".ksy,.yaml,.yml"
+          hidden
+          aria-label="Arquivo .ksy"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void t.importFile(file);
+          }}
+        />
         {group("Meus", mineList)}
         {group("Da instituição", others)}
+        {t.models.length ? (
+          <>
+            <b>Modelos prontos</b>
+            <p className="mut" style={{ margin: "2px 0 5px", fontSize: 13 }}>
+              Versões simples da leitura automática, para copiar e adaptar.
+            </p>
+            {t.models.map((m) => (
+              <div key={m.id} className="md">
+                <span title={m.title}>{m.title}</span>
+                <button type="button" className="b" title={`Criar um template a partir de ${m.title}`} onClick={() => void t.createFrom(m.title, m.source)}>
+                  Usar
+                </button>
+                <button type="button" className="b" title={`Baixar ${m.id}.ksy`} onClick={() => downloadKsy(m.id, m.source)}>
+                  Baixar
+                </button>
+              </div>
+            ))}
+          </>
+        ) : null}
         {t.listError ? <p className="mut">{t.listError}</p> : null}
       </div>
       <div>
+        {t.importError ? (
+          <p className="hx-banner err" role="alert" style={{ margin: "0 0 8px" }}>
+            Não importado. {t.importError}
+          </p>
+        ) : null}
         {!row ? (
           <p style={{ margin: "9px 0 0" }}>
             <b>Comece pelos bytes.</b> Selecione um trecho com o mouse e clique em <b>Criar campo da seleção</b>. Tipo e tamanho
@@ -122,6 +163,9 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
               </button>
               <button type="button" className="b" disabled={textOnly} onClick={() => setAsText((v) => !v)}>
                 {asText || textOnly ? "Ver como tabela" : "Ver como .ksy"}
+              </button>
+              <button type="button" className="b" onClick={() => downloadKsy(row.name, row.source)}>
+                Baixar .ksy
               </button>
             </div>
             <div className="rw">
@@ -181,13 +225,23 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
                 Devolvido pelo administrador: {row.review_note}
               </p>
             ) : null}
+            {t.applyError && inUse ? (
+              <p className="hx-banner err" role="alert" style={{ margin: "0 0 8px" }}>
+                {t.applyError}
+              </p>
+            ) : null}
+            {t.stopReason && inUse ? (
+              <p className="hx-banner warn" role="status" style={{ margin: "0 0 8px" }}>
+                Leitura incompleta: {t.stopReason}
+              </p>
+            ) : null}
             {!editable ? <p className="mut">Template de outro autor, ainda não aprovado: só leitura.</p> : null}
             <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
             {asText || textOnly ? (
               <>
                 {textOnly ? <p className="mut">Este template usa recursos fora da tabela. Edite em texto.</p> : null}
                 <textarea
-                  rows={11}
+                  rows={16}
                   spellCheck={false}
                   aria-label="Texto do template"
                   value={text}
@@ -333,7 +387,6 @@ export default function TemplateTab({ t, bytes, version, size, selStart }: Props
               </>
             ) : null}
             </fieldset>
-            {t.applyError && inUse ? <p className="hx-banner err">{t.applyError}</p> : null}
           </>
         )}
       </div>

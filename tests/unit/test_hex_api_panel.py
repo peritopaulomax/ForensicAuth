@@ -388,3 +388,17 @@ def test_json_tree_opens_several_levels_in_one_call(client, db_session, sample_c
     assert [n["label"] for n in pages[0]["nodes"]] == ["laudo", "perito", "itens"]
     assert [n["label"] for n in pages[1]["nodes"]] == ["nome", "matricula", "ativo"]
     assert client.get(url, params={"parent": 1, "limit": 99_999}, headers=auth_headers).status_code == 422
+
+
+def test_ready_template_models_can_be_created_and_applied(client, db_session, sample_case, test_user, auth_headers):
+    evidence = _ready(client, auth_headers, db_session, sample_case, test_user)
+    models = client.get("/api/v1/hex-inspector/templates/models", headers=auth_headers).json()["models"]
+    assert {m["id"] for m in models} >= {"elf", "jpeg", "wav"}
+    model = next(m for m in models if m["id"] == "wav")
+    created = client.post(
+        "/api/v1/hex-inspector/templates", json={"name": model["title"], "source": model["source"]}, headers=auth_headers
+    )
+    assert created.status_code == 200, created.text
+    applied = client.post(f"{API}/{evidence.id}/templates/{created.json()['id']}/apply", headers=auth_headers).json()
+    # O arquivo de teste não é WAV: a leitura para na assinatura e diz por quê.
+    assert applied["partial"] is True and "linha" in applied["stop_reason"]

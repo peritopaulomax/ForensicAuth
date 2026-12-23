@@ -55,6 +55,35 @@ export function slug(name: string): string {
   return s || "template";
 }
 
+/** Texto do .ksy importado. Arquivo antigo do Windows vem em outra codificação. */
+export function decodeKsy(data: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    return new TextDecoder("windows-1252").decode(data);
+  }
+}
+
+/** Nome do template: título, identificador ou nome do arquivo, nesta ordem. */
+export function ksyName(source: string, fileName: string): string {
+  const head = source.match(/^meta:[^\n]*\n((?:[ \t]+[^\n]*\n?|\s*#[^\n]*\n?|\r?\n)*)/m)?.[1] ?? "";
+  const pick = (key: string) =>
+    head
+      .match(new RegExp(`^[ \\t]+${key}:[ \\t]*(.+?)[ \\t\\r]*$`, "m"))?.[1]
+      .replace(/\s+#.*$/, "")
+      .replace(/^(["'])(.*)\1$/, "$2");
+  return (pick("title") || pick("id") || fileName.replace(/\.[^.]+$/, "")).slice(0, 120);
+}
+
+export function downloadKsy(name: string, source: string) {
+  const url = URL.createObjectURL(new Blob([source], { type: "application/yaml" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${slug(name)}.ksy`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function toKsy(name: string, t: TplTable): string {
   const lines = [
     "meta:",

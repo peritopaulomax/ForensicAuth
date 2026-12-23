@@ -507,14 +507,27 @@ export interface AppliedTemplate {
   nodes: HexNode[];
   findings: Finding[];
   partial: boolean;
+  /** Onde e por que a leitura parou antes do fim do template. */
+  stop_reason: string | null;
   sha256: string;
   version: number;
+}
+
+/** Modelo .ksy que acompanha o sistema. */
+export interface TemplateModelFile {
+  id: string;
+  title: string;
+  source: string;
 }
 
 const tpl = "/hex-inspector/templates";
 
 export async function listTemplates() {
   return (await call(() => api.get<{ templates: HexTemplate[] }>(tpl))).data.templates;
+}
+
+export async function listTemplateModels() {
+  return (await call(() => api.get<{ models: TemplateModelFile[] }>(`${tpl}/models`))).data.models;
 }
 
 export async function createTemplate(name: string, source: string) {

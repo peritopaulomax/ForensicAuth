@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fromKsy, readValue, recordSize, suggestType, toKsy, type TplTable } from "./templateModel";
+import { decodeKsy, fromKsy, ksyName, readValue, recordSize, suggestType, toKsy, type TplTable } from "./templateModel";
 import { TreeModel } from "./treeModel";
 import type { HexNode } from "./hexApi";
 
@@ -28,6 +28,13 @@ describe("tabela de template e .ksy", () => {
     expect(fromKsy("meta:\n  id: x\nseq:\n  - id: a\n    type: u2\n    repeat: eos\n")).toBeNull();
     expect(fromKsy("meta:\n  id: x\n  -fa-repeat: 1001\nseq:\n  - id: a\n    type: u1\n")).toBeNull();
     expect(fromKsy("meta:\n  id: x\nseq:\n  - id: a\n")).toBeNull();
+  });
+
+  it("nomeia o .ksy importado por título, identificador ou arquivo", () => {
+    expect(ksyName('meta:\n  id: elf\n  title: "ELF (32/64-bit)" # nota\nseq: []\n', "a.ksy")).toBe("ELF (32/64-bit)");
+    expect(ksyName("meta:\r\n  id: jpeg\r\n  endian: be\r\nseq:\r\n  - id: x\r\n", "a.ksy")).toBe("jpeg");
+    expect(ksyName("seq:\n  - id: x\n", "meu formato.ksy")).toBe("meu formato");
+    expect(decodeKsy(new Uint8Array([0xe7, 0xe3, 0x6f]))).toBe("ção");
   });
 
   it("sugere tipo pelo tamanho e pelo conteúdo", () => {

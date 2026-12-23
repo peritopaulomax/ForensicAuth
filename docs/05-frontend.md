@@ -111,6 +111,8 @@ Casos `storage_mode=peritus`: na execução de técnicas, a UI lista “Arquivos
 - WAV, AVI e outros RIFF (como WebP) abrem em blocos com os campos lidos. No AVI, cada quadro tem tempo e alimenta a linha do tempo e a busca por repetições.
 - TIFF, GIF, JPEG 2000, WebP, FLAC, AAC, AMR, MPEG-TS, Matroska/WebM, WMA/WMV e ZIP (DOCX, XLSX e outros) têm leitor próprio em `binary_map/readers/`. As propriedades do documento Office vêm do conteúdo descomprimido: aparecem sem posição.
 - Template não aprovado mostra faixa na tela e marca no quadro de prova. O autor usa o próprio rascunho; o administrador aprova ou devolve.
+- A aba Templates importa e baixa `.ksy` (linguagem Kaitai Struct) e oferece modelos prontos em `forensics/binary_map/templates/modelos`. São pontos de partida: a leitura automática é feita em Python e confere mais coisas. O motor recusa `imports`, `process` e tipos opacos, com a linha do erro.
+- Quando os dados não batem com o template, a leitura para ali, mantém o que já leu e mostra a posição, o motivo e a linha. Onde dois campos cobrem o mesmo byte, a tela mostra o menor.
 - A primeira abertura de um arquivo cria um índice em `RESULTS_DIR/hex-index`. Ele é descartável; marcações e templates ficam no banco.
 
 ## Exclusão destrutiva (evidências, referências, derivados)

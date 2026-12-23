@@ -53,6 +53,7 @@ from forensics.binary_map.search import (
 )
 from forensics.binary_map.source import ByteSource
 from forensics.binary_map.stats import byte_classes, entropy_blocks, file_profile, histogram
+from forensics.binary_map.templates.catalog import models as template_models
 from forensics.binary_map.templates.isolated import apply_template_isolated
 from forensics.binary_map.templates.ksy import KsyError, validate_ksy
 from forensics.binary_map import READER_BUNDLE_VERSION
@@ -1080,6 +1081,12 @@ def templates(db: Session = Depends(get_db), user: User = Depends(get_current_us
     return {"templates": [_tpl(row, authors.get(row.author_id)) for row in rows]}
 
 
+@template_router.get("/templates/models")
+def ready_models(user: User = Depends(get_current_user)):
+    """Modelos .ksy prontos. São ponto de partida, não a leitura automática do painel."""
+    return {"models": list(template_models())}
+
+
 @template_router.post("/templates")
 def add_template(body: TemplateBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     try:
@@ -1177,6 +1184,7 @@ def apply(evidence_id: uuid.UUID, template_id: uuid.UUID, db: Session = Depends(
         "nodes": applied["nodes"],
         "findings": applied["findings"],
         "partial": applied["partial"],
+        "stop_reason": applied["stop_reason"],
         "sha256": row.sha256,
         "version": row.version,
     }
