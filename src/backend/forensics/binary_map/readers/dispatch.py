@@ -4,7 +4,25 @@ from __future__ import annotations
 
 from forensics.binary_map.builder import MapBuilder
 from forensics.binary_map.identify import identify
-from forensics.binary_map.readers import isobmff, jpeg, mp3, nal, ogg_opus, pdf, simple, textual
+from forensics.binary_map.readers import (
+    asf,
+    audio_frames,
+    gif,
+    isobmff,
+    jpeg,
+    jpeg2000,
+    matroska,
+    mp3,
+    mpegts,
+    nal,
+    ogg_opus,
+    pdf,
+    riff,
+    simple,
+    textual,
+    tiff,
+    ziparchive,
+)
 from forensics.binary_map.source import ByteSource
 
 
@@ -34,21 +52,33 @@ def read_structure(src: ByteSource, filename: str = "") -> tuple[MapBuilder, dic
     elif fmt == "png":
         simple.read_png(src, builder)
     elif fmt == "tiff":
-        simple.read_tiff(src, builder)
+        tiff.read_tiff(src, builder)
     elif fmt == "bmp":
         simple.read_bmp(src, builder)
     elif fmt == "aac":
-        simple.read_aac(src, builder)
+        audio_frames.read_aac(src, builder)
     elif fmt == "mpegts":
-        simple.read_mpegts(src, builder)
+        mpegts.read_mpegts(src, builder)
     elif fmt == "jp2":
-        simple.read_jp2(src, builder)
+        jpeg2000.read_jpeg2000(src, builder)
     elif fmt == "jbig2":
         simple.read_jbig2(src, builder)
     elif fmt == "pdf":
         pdf.read_pdf(src, builder)
+    elif fmt in ("wav", "avi", "riff"):
+        riff.read_riff(src, builder, fmt)
     elif fmt == "zip":
-        simple.read_zip(src, builder)
+        ziparchive.read_zip(src, builder)
+    elif fmt == "gif":
+        gif.read_gif(src, builder)
+    elif fmt == "flac":
+        audio_frames.read_flac(src, builder)
+    elif fmt == "amr":
+        audio_frames.read_amr(src, builder)
+    elif fmt == "matroska":
+        matroska.read_matroska(src, builder)
+    elif fmt == "asf":
+        asf.read_asf(src, builder)
     elif fmt == "xml":
         textual.read_xml(src, builder)
     elif fmt == "json":

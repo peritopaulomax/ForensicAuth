@@ -13,6 +13,16 @@ export const pct = (part: number, total: number) => {
   return `${value.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
 };
 
+/** Bytes a selecionar de um item: só o primeiro trecho quando os demais estão em outro lugar do arquivo. */
+export function selectionOf(ranges: [number, number][]): [number, number] {
+  let end = ranges[0][0] + ranges[0][1];
+  for (const [start, length] of ranges.slice(1)) {
+    if (start !== end) break;
+    end = start + length;
+  }
+  return [ranges[0][0], end - 1];
+}
+
 /** Largura da coluna de posição: 8 dígitos, ou mais em arquivo acima de 4 GB. */
 export const offsetDigits = (size: number) => Math.max(8, Math.max(1, size - 1).toString(16).length);
 

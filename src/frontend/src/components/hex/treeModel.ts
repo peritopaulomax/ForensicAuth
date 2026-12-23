@@ -61,7 +61,11 @@ export class TreeModel {
       for (const node of nodes) {
         this.nodes.set(node.id, node);
         if (node.parent_id == null) extra.roots.push(node.id);
-        else extra.kids.set(node.parent_id, [...(extra.kids.get(node.parent_id) ?? []), node.id]);
+        else {
+          const list = extra.kids.get(node.parent_id);
+          if (list) list.push(node.id);
+          else extra.kids.set(node.parent_id, [node.id]);
+        }
       }
       extra.roots.forEach((id) => {
         this.open.add(id);

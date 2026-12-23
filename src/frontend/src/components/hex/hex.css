@@ -370,7 +370,7 @@
   font-size: 13px;
 }
 
-/* XML, JSON e PDF: nome e valor com cor por tipo */
+/* Leitores detalhados: nome e valor com cor por tipo */
 .hexwb .hx-docu .h .b {
   height: 26px;
   padding: 0 8px;
@@ -378,7 +378,7 @@
 }
 .hexwb .hx-docu .th,
 .hexwb .hx-docu .tr {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr) 50px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 50px;
 }
 .hexwb .hx-docu .tr {
   font-family: var(--mono);
@@ -392,7 +392,10 @@
 .hexwb .hx-docu .tr:not(.s) .k-pdf_xref,
 .hexwb .hx-docu .tr:not(.s) .k-pdf_trailer,
 .hexwb .hx-docu .tr:not(.s) .k-pdf_startxref,
-.hexwb .hx-docu .tr:not(.s) .k-pdf_eof {
+.hexwb .hx-docu .tr:not(.s) .k-pdf_eof,
+.hexwb .hx-docu .tr:not(.s) .k-bin_list,
+.hexwb .hx-docu .tr:not(.s) .k-bin_chunk,
+.hexwb .hx-docu .tr:not(.s) .k-bin_block {
   color: #1d4f91;
   font-weight: 600;
 }
@@ -409,11 +412,13 @@
 .hexwb .hx-docu .tr:not(.s) .v-xml_text,
 .hexwb .hx-docu .tr:not(.s) .v-xml_attribute,
 .hexwb .hx-docu .tr:not(.s) .v-xml_element:not(.mut),
-.hexwb .hx-docu .tr:not(.s) .v-pdf_string {
+.hexwb .hx-docu .tr:not(.s) .v-pdf_string,
+.hexwb .hx-docu .tr:not(.s) .v-bin_text {
   color: var(--ok);
 }
 .hexwb .hx-docu .tr:not(.s) .v-json_number,
-.hexwb .hx-docu .tr:not(.s) .v-pdf_number {
+.hexwb .hx-docu .tr:not(.s) .v-pdf_number,
+.hexwb .hx-docu .tr:not(.s) .v-bin_number {
   color: #1d4ed8;
 }
 .hexwb .hx-docu .tr:not(.s) .v-pdf_ref {
@@ -421,7 +426,8 @@
 }
 .hexwb .hx-docu .tr:not(.s) .v-json_literal,
 .hexwb .hx-docu .tr:not(.s) .v-pdf_literal,
-.hexwb .hx-docu .tr:not(.s) .v-pdf_mark {
+.hexwb .hx-docu .tr:not(.s) .v-pdf_mark,
+.hexwb .hx-docu .tr:not(.s) .v-bin_id {
   color: #a21a6b;
 }
 

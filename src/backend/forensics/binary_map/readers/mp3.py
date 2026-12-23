@@ -47,7 +47,13 @@ def read_mp3(src: ByteSource, builder: MapBuilder) -> None:
     state = {"index": 0, "time": 0.0, "detailed": 0, "group": None, "group_frames": 0, "units": 0}
     for region in analyzer.regions:
         kind = region["kind"]
-        start, length = region["start"], region["length"]
+        start = region["start"]
+        length = min(region["length"], src.size - start)
+        if length <= 0:
+            continue
+        if length < region["length"]:
+            builder.finding("GEN_SIZE", "medium", f"Bloco {kind} passa do fim: faltam {num(region['length'] - length)} bytes",
+                            [[start, length]], causes=["arquivo cortado", "tamanho alterado"])
         if kind == "id3v2":
             _emit_id3v2(src, builder, root, analyzer, start, length)
         elif kind == "id3v1":

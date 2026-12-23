@@ -42,7 +42,7 @@ import {
   type Status,
 } from "./hexApi";
 import { ByteCache, OverlayCache } from "./hexData";
-import { N, T, clamp, hx, isTyping, offsetDigits } from "./hexFormat";
+import { N, T, clamp, hx, isTyping, offsetDigits, selectionOf } from "./hexFormat";
 import { TreeModel } from "./treeModel";
 
 interface Props {
@@ -55,15 +55,16 @@ interface Props {
 }
 
 /** Formatos com cor por tipo de valor e botões de abrir e fechar tudo. */
-const DOCUMENT_FORMATS = new Set(["xml", "json", "pdf"]);
-/** Destes, os que abrem já expandidos. No PDF interessa primeiro a sequência de objetos. */
-const OPEN_EXPANDED = new Set(["xml", "json"]);
-const OPEN_ROWS = 300;
+const DOCUMENT_FORMATS = new Set([
+  "xml", "json", "pdf", "wav", "avi", "riff", "gif", "tiff", "jp2", "flac", "aac", "amr", "mpegts", "matroska", "asf", "zip",
+]);
+/** Destes, quantas linhas abrir de início. No RIFF, só o bloco principal; no PDF, a sequência de objetos. */
+const OPEN_ROWS: Record<string, number> = { xml: 300, json: 300, wav: 4, avi: 4, riff: 4, matroska: 12 };
 const EXPAND_ROWS = 3000;
 
 type Phase = "loading" | "preparing" | "ready" | "failed";
 
-const FORMAT_NAMES: Record<string, string> = { ogg_opus: "Ogg/Opus", mp3: "MP3", isobmff: "MP4", jpeg: "JPEG", xml: "XML", json: "JSON", pdf: "PDF" };
+const FORMAT_NAMES: Record<string, string> = { ogg_opus: "Ogg/Opus", mp3: "MP3", isobmff: "MP4", jpeg: "JPEG", xml: "XML", json: "JSON", pdf: "PDF", wav: "WAV", avi: "AVI" };
 
 interface Hit {
   offset: number;
@@ -150,7 +151,7 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   const size = info?.file_size ?? 0;
   const ready = phase === "ready";
   const isDocument = DOCUMENT_FORMATS.has(info?.format ?? "");
-  const opensExpanded = OPEN_EXPANDED.has(info?.format ?? "");
+  const openRows = OPEN_ROWS[info?.format ?? ""] ?? 0;
   const [layout, setLayout] = useState({ wl: 380, wr: 300, hd: 238 });
 
   // Árvore mais larga, para o nome e o valor caberem.
@@ -264,7 +265,7 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
       .then(async () => {
         const root = tree.roots()[0];
         if (!root) return;
-        if (opensExpanded) await tree.expand(root.id, OPEN_ROWS);
+        if (openRows) await tree.expand(root.id, openRows);
         else await tree.toggle(root.id, true);
       })
       .catch((err) => live && setFailure(toHexError(err)));
@@ -272,7 +273,7 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
       live = false;
       stats.cancel();
     };
-  }, [ready, tree, evidenceId, opensExpanded]);
+  }, [ready, tree, evidenceId, openRows]);
 
   const expandAll = useCallback(async () => {
     const root = tree?.roots()[0];
@@ -392,8 +393,8 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   const pick = useCallback(
     (target: HexNode) => {
       if (!target.ranges.length) return;
-      const last = target.ranges[target.ranges.length - 1];
-      select(target.ranges[0][0], last[0] + last[1] - 1, { node: target });
+      const [from, to] = selectionOf(target.ranges);
+      select(from, to, { node: target });
     },
     [select],
   );
@@ -402,11 +403,11 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
 
   const pickField = useCallback(
     (field: OverlayField) => {
-      const last = field.ranges[field.ranges.length - 1];
       const known = tree?.nodes.get(field.id);
       if (known) pick(known);
       else {
-        select(field.ranges[0][0], last[0] + last[1] - 1, { cur: field.ranges[0][0] });
+        const [from, to] = selectionOf(field.ranges);
+        select(from, to, { cur: from });
       }
     },
     [tree, pick, select],

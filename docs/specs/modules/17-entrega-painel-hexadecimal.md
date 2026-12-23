@@ -27,7 +27,10 @@ A primeira entrega foi revista no mesmo dia. Esta seção vale mais que o regist
 | Templates | Caixa de texto; resultado não aparecia na tela | Campo criado pela seleção, valor lido na hora, árvore e bytes coloridos | `test_hex_ksy.py`, `templateModel.test.ts`, `templateReveal.test.ts` |
 | XML e JSON | JSON em um nó só; XML em lista plana de marcações, até 5.000 | Árvore aninhada com a posição de cada chave, atributo e valor; arquivo quebrado mostra o que foi lido até o erro; limites de 32 MB, 300 mil itens e 500 níveis | `test_hex_textual.py`, `treeModel.test.ts` |
 | PDF | Só a posição do início de cada objeto, até 5.000 | Segmentos físicos com número, geração, valores e stream de cada objeto; confere xref, startxref, `/Length`, `endobj` e bytes após `%%EOF`; não abre streams comprimidos; campos internos até 250 mil itens | `test_hex_pdf.py` |
-| Versão do leitor | Fixa | `READER_BUNDLE_VERSION` 2.3.0; teste exige versão nova quando o resultado muda | `test_reader_result_change_requires_version_bump` |
+| WAV e AVI | Sem leitor | Blocos RIFF, inclusive BWF, RF64 e OpenDML; confere tamanhos, campos de `fmt`, contagem de quadros e índice `idx1`; não decodifica áudio nem vídeo; até 400 mil itens | `test_hex_riff.py` |
+| TIFF, ZIP/DOCX, AAC, MPEG-TS, JPEG 2000 | Só os blocos externos | Campos com valor; confere CRC-32 e diretório do ZIP, continuidade do TS, trechos sem referência do TIFF | `test_hex_formats.py` |
+| WebP, GIF, FLAC, MKV/WebM, AMR, WMA/WMV | Sem leitor, ou só os blocos | Campos, quadros com tempo; confere CRC e numeração do FLAC, índice do MKV e totais do ASF | `test_hex_formats.py`, `test_hex_riff.py` |
+| Versão do leitor | Fixa | `READER_BUNDLE_VERSION` 2.6.0; teste exige versão nova quando o resultado muda | `test_reader_result_change_requires_version_bump` |
 | Acesso | Aba dentro das técnicas | Botão em cada evidência e derivado, "Ver nos bytes" nos achados, volta à origem | `hexNav.test.tsx`, `hexFiles.test.ts`, `test_derivative_gets_same_acl_and_hash_check_as_original` |
 | Testes | Gravavam em `data/results` | Diretório temporário, com guarda que falha se `data/` mudar | commit `823e1bb` |
 

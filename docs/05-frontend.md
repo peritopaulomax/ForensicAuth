@@ -108,6 +108,8 @@ Casos `storage_mode=peritus`: na execução de técnicas, a UI lista “Arquivos
 - O topo nunca conclui além do que foi lido: "Leitura parcial" com o ponto examinado, "Estrutura identificada" com o percentual não detalhado, ou "Tudo identificado" só quando todo byte foi interpretado (`coverageText`).
 - XML e JSON abrem em árvore aninhada, já expandida, com cor por tipo e botões Expandir e Recolher. Clicar em qualquer byte, inclusive chaves, vírgulas e marcações, leva ao item dono dele.
 - PDF abre em segmentos físicos, na ordem do arquivo: cabeçalho, objetos numerados, streams, tabela xref, trailer, startxref e `%%EOF`. A leitura lógica (páginas, fontes, revisões) é do Inspetor PDF e não se repete aqui.
+- WAV, AVI e outros RIFF (como WebP) abrem em blocos com os campos lidos. No AVI, cada quadro tem tempo e alimenta a linha do tempo e a busca por repetições.
+- TIFF, GIF, JPEG 2000, WebP, FLAC, AAC, AMR, MPEG-TS, Matroska/WebM, WMA/WMV e ZIP (DOCX, XLSX e outros) têm leitor próprio em `binary_map/readers/`. As propriedades do documento Office vêm do conteúdo descomprimido: aparecem sem posição.
 - Template não aprovado mostra faixa na tela e marca no quadro de prova. O autor usa o próprio rascunho; o administrador aprova ou devolve.
 - A primeira abertura de um arquivo cria um índice em `RESULTS_DIR/hex-index`. Ele é descartável; marcações e templates ficam no banco.
 

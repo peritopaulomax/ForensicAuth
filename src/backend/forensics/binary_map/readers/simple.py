@@ -1,4 +1,4 @@
-"""Leitores de PNG, TIFF, BMP, AAC, TS, JP2, JBIG2 e ZIP."""
+"""Leitores de PNG, BMP e JBIG2."""
 
 from __future__ import annotations
 
@@ -58,107 +58,6 @@ def read_bmp(src: ByteSource, builder: MapBuilder) -> None:
         builder.add(root, "pixels", "Pixels", "bytes", [[pixel_off, src.size - pixel_off]], status="opaque", spec_ref="BMP")
 
 
-def read_tiff(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "tiff", "TIFF", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="TIFF 6.0")
-    head = src.read(0, 8)
-    endian = "<" if head.startswith(b"II") else ">"
-    builder.add(root, "header", "Cabeçalho", "struct", [[0, 8]], spec_ref="TIFF 6.0")
-    ifd = struct.unpack(endian + "I", head[4:8])[0]
-    seen = set()
-    while ifd and ifd not in seen and ifd + 2 <= src.size:
-        seen.add(ifd)
-        count = struct.unpack(endian + "H", src.read(ifd, 2))[0]
-        table_len = 2 + count * 12 + 4
-        if ifd + table_len > src.size:
-            builder.finding("GEN_SIZE", "high", "IFD truncado", [[ifd, src.size - ifd]])
-            break
-        node = builder.add(root, f"ifd_{ifd}", f"IFD em {ifd}", "ifd", [[ifd, table_len]], value=count, spec_ref="TIFF 6.0")
-        for i in range(min(count, 512)):
-            entry = ifd + 2 + i * 12
-            tag = struct.unpack(endian + "H", src.read(entry, 2))[0]
-            builder.add(node, f"tag_{tag}", f"Tag {tag}", "ifd_entry", [[entry, 12]], value=tag, spec_ref="TIFF 6.0")
-        next_ifd = struct.unpack(endian + "I", src.read(ifd + 2 + count * 12, 4))[0]
-        ifd = next_ifd
-    # valores fora das tabelas permanecem unknown até nova pintura; pixels não são localizados aqui
-    regions_unknown_ok = True
-    del regions_unknown_ok
-
-
-def read_aac(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "aac", "AAC ADTS", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="ADTS")
-    offset = 0
-    count = 0
-    start = 0
-    while offset + 7 <= src.size:
-        hdr = src.read(offset, 7)
-        if hdr[0] != 0xFF or (hdr[1] & 0xF6) != 0xF0:
-            break
-        length = ((hdr[3] & 0x03) << 11) | (hdr[4] << 3) | ((hdr[5] >> 5) & 0x07)
-        if length < 7 or offset + length > src.size:
-            builder.finding("GEN_SIZE", "medium", "Quadro ADTS truncado", [[offset, src.size - offset]])
-            break
-        if count == 0:
-            start = offset
-        builder.coverage.paint(offset, 7, "field")
-        builder.coverage.paint(offset + 7, length - 7, "opaque")
-        count += 1
-        offset += length
-    if count:
-        node = builder.add(root, "frames", f"Quadros ({count})", "series", [[start, offset - start]], value=count, status="opaque", paint=False)
-        builder.add_series(node, "adts", start, 0, count, 0, "opaque")
-    if offset < src.size:
-        builder.coverage.paint(offset, src.size - offset, "unknown")
-        builder.finding("GEN_TRAILING", "medium", f"{src.size - offset} bytes após o AAC", [[offset, src.size - offset]])
-
-
-def read_mpegts(src: ByteSource, builder: MapBuilder) -> None:
-    packet = 188
-    if src.size >= 192 and src.read(0, 1) != b"\x47" and src.read(4, 1) == b"\x47":
-        packet = 192
-    root = builder.add(None, "mpegts", "MPEG-TS", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="ISO/IEC 13818-1")
-    count = src.size // packet
-    if count:
-        builder.coverage.paint(0, count * packet, "opaque")
-        node = builder.add(root, "packets", f"Pacotes ({count})", "series", [[0, count * packet]], value=count, status="opaque", paint=False)
-        builder.add_series(node, "ts", 0, packet, count, packet, "opaque")
-        # PAT no primeiro pacote, se PID 0
-        head = src.read(0, 4 if packet == 188 else 8)
-        base = 0 if packet == 188 else 4
-        if len(head) >= base + 3:
-            pid = ((head[base + 1] & 0x1F) << 8) | head[base + 2]
-            if pid == 0:
-                builder.coverage.paint(0, packet, "field")
-                builder.add(node, "pat", "PAT", "packet", [[0, packet]], spec_ref="ISO/IEC 13818-1")
-    rest = src.size - count * packet
-    if rest:
-        builder.coverage.paint(count * packet, rest, "unknown")
-        builder.finding("GEN_TRAILING", "medium", f"{rest} bytes após o último pacote TS", [[count * packet, rest]])
-
-
-def read_jp2(src: ByteSource, builder: MapBuilder) -> None:
-    if src.read(0, 2) == b"\xff\x4f":
-        root = builder.add(None, "j2k", "Codestream JPEG 2000", "container", [[0, src.size]], status="opaque", spec_ref="ITU-T T.800")
-        builder.coverage.paint(0, src.size, "opaque")
-        del root
-        return
-    root = builder.add(None, "jp2", "JP2", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="ITU-T T.800")
-    offset = 0
-    while offset + 8 <= src.size:
-        length = struct.unpack(">I", src.read(offset, 4))[0]
-        kind = src.read(offset + 4, 4)
-        if length == 0:
-            length = src.size - offset
-        if length < 8 or offset + length > src.size:
-            builder.finding("GEN_SIZE", "high", "Caixa JP2 inválida", [[offset, src.size - offset]])
-            break
-        name = kind.decode("latin-1", "replace")
-        status = "opaque" if kind == b"jp2c" else "field"
-        builder.add(root, name, name, "box", [[offset, length]], status=status, spec_ref="ITU-T T.800")
-        offset += length
-    if offset < src.size:
-        builder.coverage.paint(offset, src.size - offset, "unknown")
-
-
 def read_jbig2(src: ByteSource, builder: MapBuilder) -> None:
     root = builder.add(None, "jbig2", "JBIG2", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="ITU-T T.88")
     offset = 0
@@ -194,56 +93,6 @@ def read_jbig2(src: ByteSource, builder: MapBuilder) -> None:
     if offset < src.size:
         builder.coverage.paint(offset, src.size - offset, "unknown")
         builder.finding("GEN_UNKNOWN", "low", "JBIG2 lido só na estrutura; o conteúdo não é decodificado", [[offset, src.size - offset]])
-
-
-def read_zip(src: ByteSource, builder: MapBuilder) -> None:
-    root = builder.add(None, "zip", "ZIP", "container", [[0, src.size]], paint=False, status="opaque", spec_ref="PKWARE APPNOTE")
-    offset = 0
-    locals_found = []
-    while offset + 30 <= src.size:
-        sig = src.read(offset, 4)
-        if sig == b"PK\x03\x04":
-            head = src.read(offset, 30)
-            name_len = struct.unpack_from("<H", head, 26)[0]
-            extra_len = struct.unpack_from("<H", head, 28)[0]
-            comp = struct.unpack_from("<I", head, 18)[0]
-            total = 30 + name_len + extra_len + comp
-            if offset + total > src.size:
-                builder.finding("GEN_SIZE", "high", "Entrada ZIP truncada", [[offset, src.size - offset]])
-                break
-            name = src.read(offset + 30, name_len).decode("utf-8", "replace")
-            node = builder.add(root, f"local_{len(locals_found)}", name or "entrada", "zip_local", [[offset, 30 + name_len + extra_len]], spec_ref="APPNOTE")
-            builder.coverage.paint(offset + 30 + name_len + extra_len, comp, "opaque")
-            locals_found.append(name)
-            offset += total
-            del node
-            continue
-        if sig in (b"PK\x01\x02", b"PK\x05\x06", b"PK\x06\x06", b"PK\x06\x07"):
-            break
-        builder.coverage.paint(offset, 1, "unreferenced")
-        offset += 1
-    # diretório central e EOCD
-    while offset + 4 <= src.size:
-        sig = src.read(offset, 4)
-        if sig == b"PK\x01\x02" and offset + 46 <= src.size:
-            head = src.read(offset, 46)
-            name_len, extra_len, comment_len = struct.unpack_from("<HHH", head, 28)
-            total = 46 + name_len + extra_len + comment_len
-            if offset + total > src.size:
-                break
-            builder.add(root, f"central_{offset}", "Diretório central", "zip_central", [[offset, total]], spec_ref="APPNOTE")
-            offset += total
-            continue
-        if sig == b"PK\x05\x06" and offset + 22 <= src.size:
-            comment = struct.unpack("<H", src.read(offset + 20, 2))[0]
-            total = min(src.size - offset, 22 + comment)
-            builder.add(root, "eocd", "EOCD", "zip_eocd", [[offset, total]], spec_ref="APPNOTE")
-            offset += total
-            break
-        builder.coverage.paint(offset, 1, "unknown")
-        offset += 1
-    if offset < src.size:
-        builder.coverage.paint(offset, src.size - offset, "unknown")
 
 
 def read_unknown(src: ByteSource, builder: MapBuilder) -> None:
