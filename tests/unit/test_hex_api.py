@@ -318,3 +318,27 @@ def test_derivative_gets_same_acl_and_hash_check_as_original(
     changed = client.post(f"/api/v1/hex-inspector/{derived.id}/index", headers=auth_headers)
     assert changed.status_code == 409
     assert changed.headers["x-hex-reason"] == "file_changed"
+
+
+def test_partial_info_reports_how_far_the_structure_was_read(
+    client, db_session, sample_case, test_user, auth_headers, monkeypatch
+):
+    import api.v1.endpoints.hex_inspector as hex_endpoint
+
+    evidence = _upload(db_session, sample_case, test_user)
+    assert client.post(f"/api/v1/hex-inspector/{evidence.id}/index", headers=auth_headers).status_code == 200
+    full = client.get(f"/api/v1/hex-inspector/{evidence.id}/info", headers=auth_headers).json()
+    assert full["partial"] is False and full["examined_until"] is None
+
+    real_meta = hex_endpoint.meta
+
+    def partial_meta(conn):
+        out = real_meta(conn)
+        out["partial"] = True
+        out["stop_reason"] = "teste"
+        return out
+
+    monkeypatch.setattr(hex_endpoint, "meta", partial_meta)
+    info = client.get(f"/api/v1/hex-inspector/{evidence.id}/info", headers=auth_headers).json()
+    assert info["partial"] is True
+    assert 0 < info["examined_until"] <= evidence.file_size

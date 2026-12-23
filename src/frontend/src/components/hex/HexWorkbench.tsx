@@ -3,7 +3,7 @@ import "./hex.css";
 import FieldInspector from "./FieldInspector";
 import HexDock, { type DockHit, type DockTab } from "./HexDock";
 import HexGrid, { type ColorMode } from "./HexGrid";
-import HexHeader, { type HexBack, type HexFilesState } from "./HexHeader";
+import HexHeader, { examinedText, type HexBack, type HexFilesState } from "./HexHeader";
 import HexMinimap, { type MapBlock } from "./HexMinimap";
 import HexToolbar, { type SearchMode } from "./HexToolbar";
 import StructureTree from "./StructureTree";
@@ -901,7 +901,10 @@ export default function HexWorkbench({ evidenceId, files, back, onEvidence, init
   if (info?.partial) {
     banners.push(
       <div className="hx-banner warn" key="partial">
-        Leitura parcial da estrutura{info.stop_reason ? `: ${info.stop_reason}` : ""}. O que falta aparece como não identificado.
+        Leitura parcial da estrutura{info.stop_reason ? `: ${info.stop_reason}` : ""}.{" "}
+        {examinedText(info) ? `Estrutura ${examinedText(info)}. ` : ""}
+        O restante não foi interpretado em detalhe: aparece como conteúdo não detalhado ou não identificado e não passou
+        pelas verificações.
       </div>,
     );
   }

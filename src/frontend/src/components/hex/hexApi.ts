@@ -80,6 +80,8 @@ export interface HexInfo {
   coverage_summary?: CoverageSummary;
   partial?: boolean;
   stop_reason?: string | null;
+  /** Leitura parcial: fim do último trecho interpretado em detalhe. */
+  examined_until?: number | null;
   findings_count?: number;
   has_units?: boolean;
 }

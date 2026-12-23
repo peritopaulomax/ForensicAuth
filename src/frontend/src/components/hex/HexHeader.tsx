@@ -36,11 +36,21 @@ const PIECES: { status: Status[]; color: string; label: string }[] = [
   { status: ["unknown"], color: "#ff7a6e", label: "Não identificado" },
 ];
 
-function coverageText(cov: CoverageSummary): string {
+/** Quanto a leitura parcial examinou; null quando o índice não informa. */
+export function examinedText(info: Pick<HexInfo, "examined_until" | "file_size">): string | null {
+  if (info.examined_until == null || !info.file_size) return null;
+  return `interpretada até o byte ${N(info.examined_until)} (${pct(info.examined_until, info.file_size)} do arquivo)`;
+}
+
+export function coverageText(cov: CoverageSummary, info?: Pick<HexInfo, "partial" | "examined_until" | "file_size"> | null): string {
   const size = cov.file_size;
   const unknown = cov.bytes.unknown || 0;
   const unref = cov.bytes.unreferenced || 0;
   const invalid = cov.bytes.invalid || 0;
+  if (info?.partial) {
+    const examined = examinedText({ ...info, file_size: info.file_size || size });
+    return `Leitura parcial${examined ? ` · ${examined}` : ""}`;
+  }
   if (!unknown && !unref && !invalid) return "Tudo identificado";
   const parts = [];
   if (unknown) parts.push(`${pct(unknown, size)} não identificado`);
@@ -135,7 +145,7 @@ export default function HexHeader({ info, files, currentId, back, note, onEviden
                 );
               })}
             </div>
-            <span>{coverageText(cov)}</span>
+            <span data-testid="hex-coverage-text">{coverageText(cov, info)}</span>
           </>
         ) : (
           <span className="mut">{note ?? (info && !info.index_ready ? "Estrutura em preparação" : "")}</span>

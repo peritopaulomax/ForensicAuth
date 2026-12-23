@@ -238,6 +238,7 @@ def info(evidence_id: uuid.UUID, db: Session = Depends(get_db), user: User = Dep
                     "partial": index_meta.get("partial"),
                     "stop_reason": index_meta.get("stop_reason"),
                     "reader": index_meta.get("reader"),
+                    "examined_until": _examined_until(conn) if index_meta.get("partial") else None,
                     "findings_count": conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0],
                     "has_units": conn.execute("SELECT 1 FROM units LIMIT 1").fetchone() is not None,
                 }
@@ -245,6 +246,15 @@ def info(evidence_id: uuid.UUID, db: Session = Depends(get_db), user: User = Dep
         finally:
             conn.close()
     return out
+
+
+def _examined_until(conn) -> int:
+    """Fim do ultimo trecho interpretado em detalhe; carga opaca nao conta como examinada."""
+    row = conn.execute(
+        "SELECT MAX(hi) FROM nodes WHERE view = 'file' "
+        "AND status IN ('field', 'invalid', 'padding', 'unreferenced')"
+    ).fetchone()
+    return int(row[0] or 0)
 
 
 @router.get("/{evidence_id}/bytes")
