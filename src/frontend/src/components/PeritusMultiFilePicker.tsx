@@ -36,6 +36,7 @@ export default function PeritusMultiFilePicker({
     audio: "áudios",
     video: "vídeos",
     pdf: "PDFs",
+    documento: "documentos",
   };
 
   if (loading) {

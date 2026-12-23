@@ -1,0 +1,114 @@
+"""Ciclo de template: rascunho, envio, aprovação ou devolução."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+
+from sqlalchemy.orm import Session
+
+from app.utils import utc_now
+from forensics.binary_map.templates.ksy import KsyError, validate_ksy
+from models.hex_panel import HexTemplate
+from models.user import User
+
+
+def _sha(source: str) -> str:
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
+def create_template(db: Session, user: User, name: str, source: str, license_name: str) -> HexTemplate:
+    validate_ksy(source)
+    row = HexTemplate(
+        name=name,
+        source=source,
+        sha256=_sha(source),
+        license=license_name or "",
+        status="draft",
+        author_id=user.id,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def visible_templates(db: Session, user: User) -> list[HexTemplate]:
+    rows = db.query(HexTemplate).order_by(HexTemplate.created_at.desc()).all()
+    out = []
+    for row in rows:
+        if row.status == "approved" or row.author_id == user.id or user.role == "admin":
+            out.append(row)
+    return out
+
+
+def submit_template(db: Session, row: HexTemplate, user: User) -> HexTemplate:
+    if row.author_id != user.id:
+        raise PermissionError("só o autor envia o template")
+    if row.status not in ("draft", "returned"):
+        raise ValueError("template não está em rascunho")
+    row.status = "submitted"
+    row.submitted_at = utc_now()
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def approve_template(db: Session, row: HexTemplate, user: User) -> HexTemplate:
+    if user.role != "admin":
+        raise PermissionError("só o administrador aprova")
+    if row.status != "submitted":
+        raise ValueError("template não foi enviado")
+    row.status = "approved"
+    row.reviewed_by = user.id
+    row.reviewed_at = utc_now()
+    row.review_note = None
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def return_template(db: Session, row: HexTemplate, user: User, reason: str) -> HexTemplate:
+    if user.role != "admin":
+        raise PermissionError("só o administrador devolve")
+    if not reason.strip():
+        raise ValueError("motivo obrigatório")
+    row.status = "returned"
+    row.reviewed_by = user.id
+    row.reviewed_at = utc_now()
+    row.review_note = reason.strip()
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def new_version(db: Session, row: HexTemplate, user: User, source: str) -> HexTemplate:
+    if row.author_id != user.id:
+        raise PermissionError("só o autor altera")
+    validate_ksy(source)
+    created = HexTemplate(
+        name=row.name,
+        version=row.version + 1,
+        source=source,
+        sha256=_sha(source),
+        license=row.license,
+        status="draft",
+        author_id=user.id,
+        previous_id=row.id,
+    )
+    db.add(created)
+    db.commit()
+    db.refresh(created)
+    return created
+
+
+def template_or_404(db: Session, template_id: uuid.UUID) -> HexTemplate | None:
+    return db.query(HexTemplate).filter(HexTemplate.id == template_id).first()
+
+
+def safe_validate(source: str) -> dict:
+    try:
+        validate_ksy(source)
+    except KsyError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True}

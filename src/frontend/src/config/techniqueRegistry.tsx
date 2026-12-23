@@ -185,6 +185,7 @@ const PDFStructureMetricsAnalysis = lazy(() => import("@/pages/PDFStructureMetri
 const PDFForensicExtractAnalysis = lazy(() => import("@/pages/PDFForensicExtractAnalysis"));
 const PDFStructureSimilarityAnalysis = lazy(() => import("@/pages/PDFStructureSimilarityAnalysis"));
 const PDFInspectorAnalysis = lazy(() => import("@/pages/PDFInspectorAnalysis"));
+const HexInspectorAnalysis = lazy(() => import("@/pages/HexInspectorAnalysis"));
 
 // --- Imagens ---
 
@@ -490,12 +491,29 @@ const pdfTechniques: TechniqueConfig[] = [
   },
 ];
 
+const hexTechniques: TechniqueConfig[] = [
+  {
+    id: "hex_inspector",
+    mediaType: "audio",
+    template: "complex",
+    component: HexInspectorAnalysis,
+    meta: {
+      title: "Painel hexadecimal",
+      citation: "",
+      cardSubtitle: "Bytes, estrutura, cobertura e achados",
+      detail:
+        "Exame somente leitura dos bytes da evidência, com estrutura projetada, cobertura e quadro de prova. Não edita o arquivo e não declara fraude.",
+    },
+  },
+];
+
 const ALL_TECHNIQUES: TechniqueConfig[] = [
   ...imageTechniques,
   ...imdlDedicatedMethods,
   ...audioTechniques,
   ...videoTechniques,
   ...pdfTechniques,
+  ...hexTechniques,
   ...SCAFFOLDED_TECHNIQUES,
 ];
 

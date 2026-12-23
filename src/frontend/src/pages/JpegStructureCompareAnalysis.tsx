@@ -29,6 +29,7 @@ import {
 } from "@/utils/jpegStructureCompare";
 import { parseJpegStructureMatrix, type JpegStructureMatrixPayload } from "@/utils/jpegStructureMatrix";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
+import HexJumpLink from "@/components/hex/HexJumpLink";
 
 export default function JpegStructureCompareAnalysis() {
   const { caseId } = useParams<{ caseId: string }>();
@@ -521,6 +522,11 @@ export default function JpegStructureCompareAnalysis() {
           </JpegCompareErrorBoundary>
           {renderGridDerivativeActions()}
         </AnalysisPanel>
+      )}
+      {caseId && selectedOrdered[0] && (
+        <p style={{ marginTop: "0.75rem" }}>
+          <HexJumpLink caseId={caseId} evidenceId={selectedOrdered[0].id} />
+        </p>
       )}
     </div>
   );

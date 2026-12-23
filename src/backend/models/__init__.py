@@ -8,6 +8,7 @@ from models.custody_record import CustodyRecord
 from models.case_share import CaseShare
 from models.case_closure import CaseClosure, CaseClosureSignature
 from models.refresh_token import RefreshToken
+from models.hex_panel import HexAnnotation, HexFindingReview, HexTemplate
 
 __all__ = [
     "User",
@@ -19,4 +20,7 @@ __all__ = [
     "CaseClosure",
     "CaseClosureSignature",
     "RefreshToken",
+    "HexAnnotation",
+    "HexFindingReview",
+    "HexTemplate",
 ]

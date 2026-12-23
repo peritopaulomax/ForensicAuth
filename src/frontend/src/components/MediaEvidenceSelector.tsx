@@ -26,6 +26,7 @@ const MEDIA_LABEL: Record<AnalysisMediaType, string> = {
   audio: "audio",
   video: "video",
   pdf: "PDF",
+  documento: "documento",
 };
 
 export default function MediaEvidenceSelector({

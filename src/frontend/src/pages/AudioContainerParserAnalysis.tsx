@@ -8,6 +8,7 @@ import { useDerivativeSave } from "@/hooks/useDerivativeSave";
 import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { scrollableListStyle } from "@/styles/listHeights";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
+import HexJumpLink from "@/components/hex/HexJumpLink";
 
 type ParserTechnique = "mp3_parser" | "opus_parser";
 
@@ -128,6 +129,11 @@ export default function AudioContainerParserAnalysis({
         progressLabel={progressLabel}
         label={processLabel}
       />
+      {evidenceId && caseId && (
+        <p style={{ margin: "0.6rem 0 0" }}>
+          <HexJumpLink caseId={caseId} evidenceId={evidenceId} />
+        </p>
+      )}
     </>
   );
 

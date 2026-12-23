@@ -23,6 +23,7 @@ import { useTechniqueRuntime } from "@/hooks/useTechniqueRuntime";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import api from "@/services/api";
 import ZoomableImageViewer from "@/components/ZoomableImageViewer";
+import HexJumpLink from "@/components/hex/HexJumpLink";
 import {
   applyTreeArrow,
   defaultOpenKeys,
@@ -1393,6 +1394,15 @@ export default function PDFInspectorAnalysis() {
           {String(result.object_count ?? bootstrap?.summary?.objects ?? "—")}
           {bootstrap?.recovered ? " · reconstrução qpdf" : ""}
         </div>
+      )}
+      {evidenceId && caseId && (
+        <p style={{ margin: 0 }}>
+          <HexJumpLink
+            caseId={caseId}
+            evidenceId={evidenceId}
+            offset={objectView?.file_offset ?? 0}
+          />
+        </p>
       )}
     </div>
   );

@@ -26,6 +26,7 @@ const _IMAGE_ANALYSIS_GROUPS_BASE: ImageAnalysisGroup[] = [
     techniques: [
       { kind: "plugin", id: "metadata" },
       { kind: "plugin", id: "jpeg_structure_compare" },
+      { kind: "plugin", id: "hex_inspector" },
     ],
   },
   {

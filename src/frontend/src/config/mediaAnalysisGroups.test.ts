@@ -21,7 +21,8 @@ describe("mediaAnalysisGroups", () => {
       "video-estrutura",
       "video-manipulacao",
     ]);
-    expect(MEDIA_GROUP_CATALOG.pdf.map((g) => g.id)).toEqual(["pdf-estrutura", "pdf-conteudo"]);
+    expect(MEDIA_GROUP_CATALOG.pdf.map((g) => g.id)).toEqual(["pdf-estrutura", "pdf-conteudo", "pdf-inspetor"]);
+    expect(MEDIA_GROUP_CATALOG.documento.map((g) => g.id)).toEqual(["documento-estrutura"]);
   });
 
   it("uses a single audio forensics hub card", () => {
@@ -47,7 +48,7 @@ describe("mediaAnalysisGroups", () => {
     const group = getMediaAnalysisGroup("audio", "audio-estrutura");
     expect(group).toBeTruthy();
     const labels = group!.techniques.map((e) => resolveMediaTechniqueTabLabel(e));
-    expect(labels).toEqual(["Metadados", "Parser MP3", "Parser Opus"]);
+    expect(labels).toEqual(["Metadados", "Parser MP3", "Parser Opus", "Hexadecimal"]);
   });
 
   it("finds audio metadata in estrutura group", () => {
@@ -67,7 +68,7 @@ describe("mediaAnalysisGroups", () => {
     const group = getMediaAnalysisGroup("video", "video-estrutura");
     expect(group).toBeTruthy();
     const labels = group!.techniques.map((e) => resolveMediaTechniqueTabLabel(e));
-    expect(labels).toEqual(["Metadados", "Parser ISO BMFF", "Similaridade ISO BMFF"]);
+    expect(labels).toEqual(["Metadados", "Parser ISO BMFF", "Similaridade ISO BMFF", "Hexadecimal"]);
     expect(findMediaGroupForTechnique("video_metadata")?.group.id).toBe("video-estrutura");
   });
 

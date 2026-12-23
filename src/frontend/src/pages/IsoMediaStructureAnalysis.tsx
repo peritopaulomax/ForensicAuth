@@ -13,6 +13,7 @@ import { evidenceDisplayName } from "@/lib/evidenceLabel";
 import { filterForensicAuthEvidences } from "@/lib/forensicAuthEvidence";
 import type { Evidence } from "@/types/api";
 import { scrollableListStyle } from "@/styles/listHeights";
+import HexJumpLink from "@/components/hex/HexJumpLink";
 import { useResumeStoredAnalysis } from "@/hooks/useResumeStoredAnalysis";
 import {
   collectRootPaths,
@@ -314,6 +315,11 @@ export default function IsoMediaStructureAnalysis() {
               />
             </div>
             {singleJob.error && <MessageBox type="err" text={singleJob.error} />}
+            {selectedId && caseId && (
+              <p style={{ margin: "0.6rem 0 0" }}>
+                <HexJumpLink caseId={caseId} evidenceId={selectedId} />
+              </p>
+            )}
           </AnalysisPanel>
 
           {parsedSingle && (

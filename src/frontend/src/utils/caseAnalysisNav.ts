@@ -34,6 +34,7 @@ const _BASE_ANALYSIS_ROUTE_META: Record<string, { technique: string; media: stri
   pdf_structure_similarity: { technique: "pdf_structure_similarity", media: "pdf", title: "PDF similaridade estrutural" },
   pdf_forensic_extract: { technique: "pdf_forensic_extract", media: "pdf", title: "PDF extracao forense" },
   pdf_inspector: { technique: "pdf_inspector", media: "pdf", title: "PDF inspetor" },
+  hex_inspector: { technique: "hex_inspector", media: "audio", title: "Painel hexadecimal" },
   isomedia_parser: { technique: "isomedia_parser", media: "video", title: "Parser ISO BMFF" },
   isomedia_compare: { technique: "isomedia_compare", media: "video", title: "Similaridade ISO BMFF" },
   videofact: { technique: "videofact", media: "video", title: FORENSIC_TECHNIQUE_META.videofact.title },
@@ -134,7 +135,7 @@ export function buildImageGroupUrl(caseId: string, groupId: string, tabId?: stri
 
 export function buildMediaGroupUrl(
   caseId: string,
-  media: "audio" | "video" | "pdf",
+  media: "audio" | "video" | "pdf" | "documento",
   groupId: string,
   tabId?: string,
 ): string {

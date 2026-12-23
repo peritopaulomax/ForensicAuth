@@ -5,7 +5,7 @@
 import { FORENSIC_TECHNIQUE_META } from "./forensicTechniqueMeta";
 import { applyScaffoldedMediaGroups } from "./scaffoldedMediaGroups";
 
-export type AnalysisMedia = "imagem" | "audio" | "video" | "pdf";
+export type AnalysisMedia = "imagem" | "audio" | "video" | "pdf" | "documento";
 
 export type MediaTechniqueEntry =
   | { kind: "plugin"; id: string; adminOnly?: boolean; disabled?: boolean }
@@ -36,6 +36,7 @@ const _AUDIO_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
       { kind: "plugin", id: "audio_metadata" },
       { kind: "plugin", id: "mp3_parser" },
       { kind: "plugin", id: "opus_parser" },
+      { kind: "plugin", id: "hex_inspector" },
     ],
   },
   {
@@ -63,6 +64,7 @@ const _VIDEO_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
       { kind: "plugin", id: "video_metadata" },
       { kind: "plugin", id: "isomedia_parser" },
       { kind: "plugin", id: "isomedia_compare" },
+      { kind: "plugin", id: "hex_inspector" },
     ],
   },
   {
@@ -106,7 +108,19 @@ const _PDF_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
     title: "Inspetor PDF",
     description:
       "Browser estrutural: árvore, XREF gravada vs interpretada, objetos, HEX e análises forenses sob demanda.",
-    techniques: [{ kind: "plugin", id: "pdf_inspector" }],
+    techniques: [
+      { kind: "plugin", id: "pdf_inspector" },
+      { kind: "plugin", id: "hex_inspector" },
+    ],
+  },
+];
+
+const _DOCUMENT_ANALYSIS_GROUPS_BASE: MediaAnalysisGroup[] = [
+  {
+    id: "documento-estrutura",
+    title: "Estrutura de documento",
+    description: "Painel hexadecimal para ZIP, XML e JSON.",
+    techniques: [{ kind: "plugin", id: "hex_inspector" }],
   },
 ];
 
@@ -125,6 +139,8 @@ export const PDF_ANALYSIS_GROUPS: MediaAnalysisGroup[] = applyScaffoldedMediaGro
   _PDF_ANALYSIS_GROUPS_BASE,
 );
 
+export const DOCUMENT_ANALYSIS_GROUPS: MediaAnalysisGroup[] = _DOCUMENT_ANALYSIS_GROUPS_BASE;
+
 /** IDs canônicos de grupo por mídia (base + aliases). Fonte para docs e validação do scaffold. */
 export const MEDIA_GROUP_CATALOG: Record<
   Exclude<AnalysisMedia, "imagem">,
@@ -133,12 +149,14 @@ export const MEDIA_GROUP_CATALOG: Record<
   audio: _AUDIO_ANALYSIS_GROUPS_BASE.map((g) => ({ id: g.id, title: g.title })),
   video: _VIDEO_ANALYSIS_GROUPS_BASE.map((g) => ({ id: g.id, title: g.title })),
   pdf: _PDF_ANALYSIS_GROUPS_BASE.map((g) => ({ id: g.id, title: g.title })),
+  documento: _DOCUMENT_ANALYSIS_GROUPS_BASE.map((g) => ({ id: g.id, title: g.title })),
 };
 
 export function getMediaAnalysisGroups(media: AnalysisMedia): MediaAnalysisGroup[] {
   if (media === "audio") return AUDIO_ANALYSIS_GROUPS;
   if (media === "video") return VIDEO_ANALYSIS_GROUPS;
   if (media === "pdf") return PDF_ANALYSIS_GROUPS;
+  if (media === "documento") return DOCUMENT_ANALYSIS_GROUPS;
   return [];
 }
 
@@ -166,6 +184,7 @@ export function resolveMediaTechniqueTabLabel(entry: MediaTechniqueEntry): strin
     pdf_font_color_overlay: "Overlay por fonte",
     pdf_forensic_extract: "Extração forense",
     pdf_inspector: "Inspetor",
+    hex_inspector: "Hexadecimal",
     isomedia_parser: "Parser ISO BMFF",
     isomedia_compare: "Similaridade ISO BMFF",
     video_metadata: "Metadados",
@@ -219,7 +238,7 @@ export function findMediaGroupForTechnique(techniqueKey: string): {
       return { media: "audio", group, tabId: "__audio_hub__" };
     }
   }
-  for (const media of ["audio", "video", "pdf"] as const) {
+  for (const media of ["audio", "video", "pdf", "documento"] as const) {
     for (const group of getMediaAnalysisGroups(media)) {
       for (const entry of group.techniques) {
         const tabId = mediaTechniqueEntryKey(entry);

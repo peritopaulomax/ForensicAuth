@@ -175,6 +175,7 @@ from api.v1.endpoints import (
     case_transfer,
     peritus_transfer,
     pdf_inspector,
+    hex_inspector,
 )
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
@@ -187,6 +188,12 @@ app.include_router(evidences.router, prefix="/api/v1", tags=["evidences"])
 app.include_router(analysis.router, prefix="/api/v1", tags=["analysis"])
 app.include_router(
     pdf_inspector.router, prefix="/api/v1/pdf-inspector", tags=["pdf-inspector"]
+)
+app.include_router(
+    hex_inspector.template_router, prefix="/api/v1/hex-inspector", tags=["hex-inspector"]
+)
+app.include_router(
+    hex_inspector.router, prefix="/api/v1/hex-inspector", tags=["hex-inspector"]
 )
 app.include_router(references.router, prefix="/api/v1", tags=["references"])
 app.include_router(prnu.router, prefix="/api/v1", tags=["prnu"])

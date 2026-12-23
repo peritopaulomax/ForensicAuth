@@ -45,6 +45,7 @@ from models.case import Case
 from models.evidence import Evidence
 import models.case_share  # noqa: F401
 import models.case_closure  # noqa: F401
+import models.hex_panel  # noqa: F401
 
 # Use SQLite in-memory for unit tests
 TEST_DATABASE_URL = "sqlite:///:memory:"

@@ -9,6 +9,7 @@ from pathlib import Path
 from forensics.binary_map import READER_BUNDLE_VERSION
 
 INDEX_QUOTA_BYTES = 512 * 1024 * 1024
+DIR_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 
 
 def index_path(results_dir: str | Path, evidence_id: str, sha256: str, reader_id: str) -> Path:
@@ -50,7 +51,7 @@ def write_index(path: Path, payload: dict) -> None:
             CREATE TABLE times (offset INTEGER, seconds REAL, precision TEXT);
             """
         )
-        for key in ("evidence_sha256", "file_size", "format", "reader", "partial", "stop_reason", "coverage_summary"):
+        for key in ("evidence_sha256", "file_size", "format", "reader", "partial", "stop_reason", "coverage_summary", "mtime"):
             conn.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (key, json.dumps(payload.get(key))))
         for node in payload["nodes"]:
             conn.execute(
@@ -103,6 +104,19 @@ def write_index(path: Path, payload: dict) -> None:
     if path.stat().st_size > INDEX_QUOTA_BYTES:
         path.unlink()
         raise RuntimeError("índice excedeu a cota de 512 MB")
+    _enforce_dir_quota(path.parents[2])
+
+
+def _enforce_dir_quota(root: Path) -> None:
+    if not root.is_dir():
+        return
+    files = [item for item in root.rglob("*.sqlite") if item.is_file()]
+    files.sort(key=lambda item: item.stat().st_mtime)
+    total = sum(item.stat().st_size for item in files)
+    while files and total > DIR_QUOTA_BYTES:
+        victim = files.pop(0)
+        total -= victim.stat().st_size
+        victim.unlink()
 
 
 def open_index(path: Path) -> sqlite3.Connection:

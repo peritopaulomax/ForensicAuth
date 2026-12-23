@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 from datetime import datetime, timedelta, timezone
 
@@ -22,8 +23,8 @@ def inspect_at(src: ByteSource, offset: int) -> dict:
     if len(data) >= 4:
         out["little"]["u32"] = struct.unpack_from("<I", data)[0]
         out["big"]["u32"] = struct.unpack_from(">I", data)[0]
-        out["little"]["f32"] = struct.unpack_from("<f", data)[0]
-        out["big"]["f32"] = struct.unpack_from(">f", data)[0]
+        out["little"]["f32"] = _finite(struct.unpack_from("<f", data)[0])
+        out["big"]["f32"] = _finite(struct.unpack_from(">f", data)[0])
         unix = out["little"]["u32"]
         if 0 <= unix <= 4102444800:
             out["unix_le"] = datetime.fromtimestamp(unix, timezone.utc).isoformat()
@@ -33,10 +34,57 @@ def inspect_at(src: ByteSource, offset: int) -> dict:
     if len(data) >= 8:
         out["little"]["u64"] = struct.unpack_from("<Q", data)[0]
         out["big"]["u64"] = struct.unpack_from(">Q", data)[0]
+    if len(data) >= 3:
+        out["little"]["u24"] = int.from_bytes(data[:3], "little")
+        out["big"]["u24"] = int.from_bytes(data[:3], "big")
     if len(data) >= 4:
         out["fourcc"] = data[:4].decode("latin-1")
+    if len(data) >= 8:
+        out["little"]["f64"] = _finite(struct.unpack_from("<d", data)[0])
+        out["big"]["f64"] = _finite(struct.unpack_from(">d", data)[0])
+    if len(data) >= 16:
+        out["guid_le"] = data[:16].hex()
+    out["leb128"] = _leb128(data)
+    out["exp_golomb"] = _exp_golomb(data)
+    out["syncsafe"] = _syncsafe(data)
     out["bits"] = f"{data[0]:08b}" if data else ""
     return out
+
+
+def _finite(value: float) -> float | None:
+    return value if math.isfinite(value) else None
+
+
+def _leb128(data: bytes) -> int | None:
+    value = 0
+    shift = 0
+    for byte in data[:10]:
+        value |= (byte & 0x7F) << shift
+        if byte & 0x80 == 0:
+            return value
+        shift += 7
+    return None
+
+
+def _exp_golomb(data: bytes) -> int | None:
+    bits = "".join(f"{byte:08b}" for byte in data[:8])
+    zeros = 0
+    for bit in bits:
+        if bit == "1":
+            break
+        zeros += 1
+    else:
+        return None
+    width = zeros + 1
+    if len(bits) < zeros + width:
+        return None
+    return int(bits[zeros:zeros + width], 2) - 1
+
+
+def _syncsafe(data: bytes) -> int | None:
+    if len(data) < 4 or any(byte & 0x80 for byte in data[:4]):
+        return None
+    return (data[0] << 21) | (data[1] << 14) | (data[2] << 7) | data[3]
 
 
 DATE_SCAN_BYTES = 64 * 1024 * 1024

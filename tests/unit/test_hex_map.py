@@ -217,3 +217,84 @@ def test_generated_readers_cover_png_zip_json(tmp_path):
     payload = build_map(jpath, "a.json")
     assert payload["format"] == "json"
     assert sum(r["length"] for r in payload["coverage"]) == jpath.stat().st_size
+
+
+def test_sha256_unchanged_after_map():
+    from forensics.binary_map.source import ByteSource
+    path = FIXTURES / "a.opus"
+    with ByteSource(path) as src:
+        before = src.sha256()
+    build_map(path, "a.opus")
+    with ByteSource(path) as src:
+        assert src.sha256() == before
+
+
+def test_number_search_and_structural_grammar(tmp_path):
+    from forensics.binary_map.search import SearchError, parse_structural, search_number
+    from forensics.binary_map.source import ByteSource
+    path = tmp_path / "n.bin"
+    path.write_bytes(b"\x00\x00\x34\x12xxxx\x34\x12")
+    with ByteSource(path) as src:
+        hits = search_number(src, 0x1234, 2, "little", 0, src.size)
+    assert 2 in hits["hits"]
+    parse_structural('pre_skip = 312')
+    try:
+        parse_structural("pre_skip === 1")
+        raised = False
+    except SearchError:
+        raised = True
+    assert raised
+
+
+def test_template_isolated_reads_and_timeout(tmp_path):
+    from forensics.binary_map.templates.isolated import apply_template_isolated
+    from forensics.binary_map.templates.ksy import KsyError
+    path = tmp_path / "t.bin"
+    path.write_bytes(b"OggS" + b"\x00" * 32)
+    source = "meta:\n  id: demo\n  endian: le\nseq:\n  - id: assinatura\n    contents: OggS\n"
+    applied = apply_template_isolated(path, source, timeout=20)
+    assert applied["nodes"]
+    hostile = tmp_path / "hostil.bin"
+    hostile.write_bytes(b"\x01" * (2 * 1024 * 1024))
+    slow = "meta:\n  id: hostil\n  endian: le\nseq:\n  - id: b\n    type: u1\n    repeat: eos\n"
+    try:
+        apply_template_isolated(hostile, slow, timeout=0.05)
+        timed = False
+    except KsyError as exc:
+        timed = "tempo" in str(exc)
+    assert timed
+
+
+def test_inspector_values_are_json_safe(tmp_path):
+    import json
+    import math
+    from forensics.binary_map.values import inspect_at
+    path = tmp_path / "nan.bin"
+    path.write_bytes(b"\xff" * 16)
+    with ByteSource(path) as src:
+        payload = inspect_at(src, 0)
+    json.dumps(payload)
+    for order in ("little", "big"):
+        for key in ("f32", "f64"):
+            value = payload[order].get(key)
+            assert value is None or math.isfinite(value)
+
+
+def test_proof_contains_hash_offset_and_template_fields(tmp_path):
+    from forensics.binary_map.proof import proof_text, write_png
+    text = proof_text(
+        filename="a.opus",
+        sha256="abc",
+        offset=4,
+        data=b"OggS",
+        reader_version="1.0.0",
+        truncated=True,
+    )
+    assert "sha256: abc" in text
+    assert "offset: 4" in text
+    assert "template: nenhum" in text
+    assert "versao_template: nenhum" in text
+    assert "corte:" in text
+    png = tmp_path / "q.png"
+    write_png(png, text)
+    assert png.read_bytes().startswith(b"\x89PNG")

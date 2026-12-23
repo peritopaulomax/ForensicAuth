@@ -47,6 +47,7 @@ const mediaTypeMeta: Record<string, { label: string; icon: string; color: string
   audio: { label: "Áudio", icon: "🎵", color: "#dcfce7", textColor: "#166534" },
   video: { label: "Vídeo", icon: "🎬", color: "#fef3c7", textColor: "#b45309" },
   pdf: { label: "PDF", icon: "📄", color: "#fee2e2", textColor: "#991b1b" },
+  documento: { label: "Documento", icon: "📄", color: "#f3f4f6", textColor: "#374151" },
 };
 
 const techniqueSubtitles: Record<string, string> = {
@@ -333,7 +334,8 @@ export default function CaseAnalysisPanels({
     activeType === "imagem" ||
     activeType === "audio" ||
     activeType === "video" ||
-    activeType === "pdf";
+    activeType === "pdf" ||
+    activeType === "documento";
 
   function renderTechniqueCard(plugin: PluginInfo) {
     const inactive = plugin.available === false;

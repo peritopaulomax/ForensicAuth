@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+import time
 
 from forensics.binary_map.source import ByteSource
 
 LIST_CAP = 10_000
 REGEX_MAX = 200
+SEARCH_TIMEOUT_S = 5.0
 
 
 class SearchError(ValueError):
@@ -62,14 +64,26 @@ def parse_hex_pattern(text: str) -> list[int | None]:
     return nibbles  # type: ignore[return-value]
 
 
-def search_bytes(src: ByteSource, pattern: list, offset: int, length: int, limit: int = LIST_CAP) -> dict:
+def search_bytes(
+    src: ByteSource,
+    pattern: list,
+    offset: int,
+    length: int,
+    limit: int = LIST_CAP,
+    timeout: float = SEARCH_TIMEOUT_S,
+) -> dict:
     end = min(src.size, offset + length)
     hits = []
     pos = offset
     overlap = max(1, len(pattern) - 1)
     carry = b""
     carry_at = offset
+    started = time.monotonic()
+    timed_out = False
     while pos < end and len(hits) < limit:
+        if time.monotonic() - started >= timeout:
+            timed_out = True
+            break
         chunk = src.read(pos, min(1024 * 1024, end - pos))
         buf = carry + chunk
         base = carry_at
@@ -86,8 +100,15 @@ def search_bytes(src: ByteSource, pattern: list, offset: int, length: int, limit
         pos += len(chunk)
         if not chunk:
             break
-    partial = len(hits) >= limit
-    return {"hits": hits, "count": len(hits), "partial": partial, "cap": limit}
+    partial = len(hits) >= limit or timed_out or pos < end
+    return {
+        "hits": hits,
+        "count": len(hits),
+        "partial": partial,
+        "cap": limit,
+        "timeout_s": timeout,
+        "scanned_until": pos,
+    }
 
 
 def _match(buf: bytes, index: int, pattern: list) -> bool:
@@ -125,7 +146,12 @@ def _search_ascii_ci(src: ByteSource, text: str, offset: int, length: int) -> di
     carry = b""
     carry_at = offset
     overlap = max(1, len(needle) - 1)
+    started = time.monotonic()
+    timed_out = False
     while pos < end and len(hits) < LIST_CAP:
+        if time.monotonic() - started >= SEARCH_TIMEOUT_S:
+            timed_out = True
+            break
         chunk = src.read(pos, min(1024 * 1024, end - pos))
         buf = (carry + chunk).lower()
         base = carry_at
@@ -145,7 +171,45 @@ def _search_ascii_ci(src: ByteSource, text: str, offset: int, length: int) -> di
         pos += len(chunk)
         if not chunk:
             break
-    return {"hits": hits, "count": len(hits), "partial": len(hits) >= LIST_CAP, "cap": LIST_CAP}
+    return {
+        "hits": hits,
+        "count": len(hits),
+        "partial": len(hits) >= LIST_CAP or timed_out or pos < end,
+        "cap": LIST_CAP,
+        "timeout_s": SEARCH_TIMEOUT_S,
+    }
+
+
+def search_number(src: ByteSource, value: int, width: int, endian: str, offset: int, length: int) -> dict:
+    if width not in (1, 2, 3, 4, 8):
+        raise SearchError("largura de número fora da lista")
+    if endian not in ("little", "big"):
+        raise SearchError("ordem de bytes desconhecida")
+    try:
+        needle = int(value).to_bytes(width, endian, signed=value < 0)
+    except OverflowError as exc:
+        raise SearchError("número não cabe na largura pedida") from exc
+    return search_bytes(src, list(needle), offset, length)
+
+
+STRUCTURAL = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])*)\s*(=|!=|<=|>=|<|>)\s*"
+    r"(0x[0-9A-Fa-f]+|-?\d+|\"[^\"]{0,200}\")$"
+)
+
+
+def parse_structural(pattern: str) -> tuple[str, str, str]:
+    text = pattern.strip()
+    if len(text) > 240:
+        raise SearchError("busca estrutural fora da gramática")
+    match = STRUCTURAL.fullmatch(text)
+    if not match:
+        raise SearchError("busca estrutural fora da gramática")
+    path, op, raw = match.groups()
+    segments = path.replace("[", ".").replace("]", "").split(".")
+    if len(segments) > 16:
+        raise SearchError("caminho estrutural longo demais")
+    return path, op, raw.strip('"')
 
 
 def search_regex(src: ByteSource, pattern: str, offset: int, length: int) -> dict:
@@ -156,7 +220,12 @@ def search_regex(src: ByteSource, pattern: str, offset: int, length: int) -> dic
     pos = offset
     carry = b""
     carry_at = offset
+    started = time.monotonic()
+    timed_out = False
     while pos < end and len(hits) < LIST_CAP:
+        if time.monotonic() - started >= SEARCH_TIMEOUT_S:
+            timed_out = True
+            break
         chunk = src.read(pos, min(1024 * 1024, end - pos))
         buf = carry + chunk
         base = carry_at
@@ -171,4 +240,10 @@ def search_regex(src: ByteSource, pattern: str, offset: int, length: int) -> dic
         pos += len(chunk)
         if not chunk:
             break
-    return {"hits": hits, "count": len(hits), "partial": len(hits) >= LIST_CAP, "cap": LIST_CAP}
+    return {
+        "hits": hits,
+        "count": len(hits),
+        "partial": len(hits) >= LIST_CAP or timed_out or pos < end,
+        "cap": LIST_CAP,
+        "timeout_s": SEARCH_TIMEOUT_S,
+    }

@@ -9,7 +9,7 @@ import { listCaseReferences, type GlobalReferenceGroup } from "@/services/eviden
 
 interface Props {
   caseId: string;
-  fileType: "imagem" | "video" | "audio" | "pdf";
+  fileType: "imagem" | "video" | "audio" | "pdf" | "documento";
   selectedId: string | null;
   onSelect: (id: string) => void;
   radioName?: string;

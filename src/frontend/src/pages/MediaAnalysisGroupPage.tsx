@@ -32,10 +32,11 @@ const MEDIA_LABEL: Record<Exclude<AnalysisMedia, "imagem">, string> = {
   audio: "áudio",
   video: "vídeo",
   pdf: "PDF",
+  documento: "documento",
 };
 
 function isAnalysisMedia(v: string | undefined): v is Exclude<AnalysisMedia, "imagem"> {
-  return v === "audio" || v === "video" || v === "pdf";
+  return v === "audio" || v === "video" || v === "pdf" || v === "documento";
 }
 
 /** Técnicas virtuais de áudio → hub embutido (grupo/aba opcionais). */

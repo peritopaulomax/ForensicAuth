@@ -9,7 +9,7 @@ import MediaEvidenceSelector, {
 } from "@/components/MediaEvidenceSelector";
 import type { AnalysisMediaType } from "@/lib/peritusAnalysis";
 
-export type MediaType = "imagem" | "audio" | "video" | "pdf";
+export type MediaType = "imagem" | "audio" | "video" | "pdf" | "documento";
 
 interface BaseFactoryProps {
   caseId: string;
@@ -23,7 +23,7 @@ export type EvidenceSelectorFactoryProps =
   | ({ mediaType: "audio" } & BaseFactoryProps & Omit<AudioEvidenceSelectorProps, "caseId" | "selectedId" | "onSelect"> & {
         onSelect: (id: string, source: "original" | "derivative", filename?: string) => void;
       })
-  | ({ mediaType: "video" | "pdf" } & BaseFactoryProps & Omit<MediaEvidenceSelectorProps, "caseId" | "selectedId" | "onSelect" | "fileType"> & {
+  | ({ mediaType: "video" | "pdf" | "documento" } & BaseFactoryProps & Omit<MediaEvidenceSelectorProps, "caseId" | "selectedId" | "onSelect" | "fileType"> & {
         onSelect: (id: string, source: "original" | "derivative") => void;
       });
 
@@ -33,6 +33,8 @@ export function getMediaFileType(mediaType: MediaType): AnalysisMediaType {
       return "video";
     case "pdf":
       return "pdf";
+    case "documento":
+      return "documento";
     default:
       return "imagem";
   }

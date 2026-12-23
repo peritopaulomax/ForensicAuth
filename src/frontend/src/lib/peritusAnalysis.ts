@@ -1,6 +1,6 @@
 import type { PeritusFileEntry } from "@/services/peritus";
 
-export const ANALYSIS_MEDIA_TYPES = ["imagem", "audio", "video", "pdf"] as const;
+export const ANALYSIS_MEDIA_TYPES = ["imagem", "audio", "video", "pdf", "documento"] as const;
 export type AnalysisMediaType = (typeof ANALYSIS_MEDIA_TYPES)[number];
 
 export function filterPeritusAnalyzable(
