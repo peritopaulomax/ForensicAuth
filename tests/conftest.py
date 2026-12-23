@@ -96,19 +96,10 @@ def db_session() -> Session:
     ensure_analysis_job_progress_columns(engine)
     ensure_case_custody_seal_columns(engine)
 
-    # Install SQLite trigger for immutability of custody_records
-    if engine.dialect.name == "sqlite":
-        with engine.connect() as conn:
-            conn.execute(
-                text("""
-                    CREATE TRIGGER IF NOT EXISTS trg_custody_immutable
-                    BEFORE UPDATE ON custody_records
-                    BEGIN
-                        SELECT RAISE(IGNORE);
-                    END;
-                """)
-            )
-            conn.commit()
+    from app.custody_guards import install_custody_guards
+
+    with engine.begin() as conn:
+        install_custody_guards(conn)
 
     connection = engine.connect()
     transaction = connection.begin()

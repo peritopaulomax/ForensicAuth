@@ -129,6 +129,7 @@ export const RECORD_TYPE_LABELS: Record<string, string> = {
   evidence_deleted: "Exclusao de evidencia",
   evidence_group_label_changed: "Rotulo de grupo alterado",
   case_deleted: "Exclusao de caso (arquivos removidos)",
+  case_restored: "Restauracao de caso (arquivos devolvidos pelo VCP)",
   derivative_saved: "Derivado salvo",
   report_generated: "Laudo gerado",
   case_shared: "Caso compartilhado",

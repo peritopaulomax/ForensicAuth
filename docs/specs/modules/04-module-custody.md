@@ -14,6 +14,7 @@ Garantir a rastreabilidade, integridade e imutabilidade de evidencias **originai
 | Exclusao (soft-delete) de evidencia | **Sim** | `evidence_deleted` (`deletion_reason: user_request`) |
 | Exclusao de derivado em cascata | **Sim** | `evidence_deleted` (`deletion_reason: parent_deleted`) |
 | Exclusao de caso inteiro (perito/admin) | **Sim** | `case_deleted` — arquivos apagados; logs preservados |
+| Restaurar caso excluido (criador/admin, mesmo VCP) | **Sim** | `case_restored` — arquivos voltam com SHA-256 conferido; elos anteriores intactos |
 | Rodar ELA/DCT/etc. para preview | **Nao** | — |
 | Usuario clica "Adicionar aos derivados" | **Sim** | `derivative_saved` |
 | Compartilhar / fechar / reabrir / importar caso | **Sim** | `case_shared`, `case_closed`, … |
@@ -174,7 +175,7 @@ Campos adicionais em derivados novos:
 
 | Cenario | Comportamento |
 |---------|---------------|
-| Tentativa de update/delete em custody_records | Bloqueado pelo ORM / trigger |
+| Tentativa de update/delete em custody_records | Negado pelo banco: gatilhos de `app/custody_guards.py` (SQLite e PostgreSQL; `TRUNCATE` tambem no PostgreSQL). Startup nunca reconstroi nem reassina elos |
 | Corrupcao ou adulteracao na cadeia | `verify-case` retorna `valid: false` e motivo (`record_hash_mismatch`, `previous_record_hash_mismatch`, `chain_sequence_gap`); sem acao de "reparo" |
 | Salvar derivado de job incompleto | 409 — job deve estar `completed` |
 | Excluir evidencia de outro caso no lote | 422 — `evidence_ids` deve pertencer ao `case_id` da rota |

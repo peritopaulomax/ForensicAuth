@@ -23,7 +23,8 @@
 | Armadilha | Sintoma / detecção | Recuperação | Risco residual |
 |-----------|--------------------|------------|----------------|
 | UUID tratado como autorização | Outro perito acessa job/artefato por `job_id` | Aplicar `get_accessible_job` e testar com dois peritos | Crítico até corrigir todas as rotas |
-| Custódia PostgreSQL só por convenção | `UPDATE custody_records` funciona com a role da aplicação | Trigger/`REVOKE` + teste de integração | DBA continua trust boundary |
+| Custódia alterada direto no banco | Gatilho levanta "custody_records e somente insercao"; `tools/audit_custody_chains.py` aponta `links_invalid` ou `seal_*` | Investigar; nunca reconstruir/reassinar. Comparar com backup ou VCP exportado antes | Dono da tabela pode desativar gatilhos (separar role de execução) |
+| Reimportar VCP de caso excluído aqui | Importação recusada com "Este caso já existe aqui e foi excluído em…" | Usar "Restaurar Caso" com o mesmo pacote | Resultados de análise apagados na exclusão não voltam |
 | Compose padrão sem worker GPU | Job ML fica `pending` | Subir `docker-compose.gpu.yml` ou worker `-Q gpu -c 1` | Pesos/CUDA ainda podem faltar |
 | SQLite ou falha Celery usa uvicorn | API lenta ou VRAM presa na API | Identificar PID e reiniciar o processo detentor | Job interrompido precisa diagnóstico |
 | Clone Git incompleto para ML | Técnica indisponível, vendor/peso ausente | Provisionar upstream homologado e conferir hash | Upstream pode mudar/desaparecer |

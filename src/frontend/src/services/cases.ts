@@ -118,12 +118,20 @@ export interface VcpValidationReport {
   chain: { valid: boolean; records_checked: number };
   signatures: { ok: boolean; checked: number; invalid: unknown[] };
   closures: { ok: boolean; invalid: unknown[] };
-  conflicts: { ok: boolean; conflicts: { type: string }[]; replaceable_tombstone?: {
-    case_id?: string;
-    deleted_at?: string;
-    tombstone_protocol_number?: string;
-    case_deleted_record_hash?: string;
-  } | null };
+  conflicts: {
+    ok: boolean;
+    conflicts: { type: string }[];
+    deleted_case?: DeletedCaseNotice | null;
+  };
+}
+
+/** Caso do pacote ja existe aqui e foi excluido: a saida e restaurar, nao reimportar. */
+export interface DeletedCaseNotice {
+  case_id: string;
+  deleted_at: string;
+  deleted_by_username?: string | null;
+  restorable: boolean;
+  message: string;
 }
 
 export type VcpExportPhase =
@@ -228,7 +236,7 @@ export async function exportCaseVcp(
 export type VcpImportPhase =
   | "uploading"
   | "validating"
-  | "purging"
+  | "restoring"
   | "extracting"
   | "chain"
   | "done"
@@ -293,7 +301,6 @@ export async function importCaseVcp(
   options?: {
     onProgress?: (progress: VcpImportProgress) => void;
     signal?: AbortSignal;
-    replaceableTombstone?: boolean;
   }
 ): Promise<ImportResultResponse> {
   const form = new FormData();
@@ -327,5 +334,52 @@ export async function importCaseVcp(
     return data;
   } catch (err: unknown) {
     throw new Error(parseApiError(err, "Erro na importacao do VCP"));
+  }
+}
+
+export interface RestoreResultResponse {
+  case_id: string;
+  protocol_number: string;
+  status: string;
+  evidences_restored: number;
+  evidences_kept_deleted: number;
+  analysis_results_not_restored: number;
+  chain_valid: boolean;
+}
+
+/** Desfaz a exclusao do caso; o VCP so devolve os arquivos (SHA-256 conferido no servidor). */
+export async function restoreCaseVcp(
+  caseId: string,
+  file: File,
+  options?: {
+    onProgress?: (progress: VcpImportProgress) => void;
+    signal?: AbortSignal;
+  }
+): Promise<RestoreResultResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    const { data } = await api.post<RestoreResultResponse>(`/cases/${caseId}/restore`, form, {
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: VCP_TRANSFER_TIMEOUT_MS,
+      signal: options?.signal,
+      onUploadProgress: (ev) => {
+        if (!ev.total) return;
+        const pct = Math.min(70, Math.round((ev.loaded / ev.total) * 70));
+        options?.onProgress?.({
+          percent: pct,
+          message: `Enviando pacote (${(ev.loaded / (1024 * 1024)).toFixed(0)} / ${(ev.total / (1024 * 1024)).toFixed(0)} MB)…`,
+          phase: "uploading",
+        });
+      },
+    });
+    options?.onProgress?.({
+      percent: 100,
+      message: "Caso restaurado.",
+      phase: "done",
+    });
+    return data;
+  } catch (err: unknown) {
+    throw new Error(parseApiError(err, "Erro ao restaurar o caso"));
   }
 }

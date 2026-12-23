@@ -13,7 +13,7 @@ O **Verification Case Package (VCP)** é o formato de transferência entre insta
 | Transferir caso completo para outro órgão/instancia | UUIDs, cadeia e hashes preservados |
 | Auditoria offline | Validar sem gravar (`validate`) |
 | Disaster recovery | Restaurar caso em nova instalação |
-| Substituir tombstone | Reimportar caso excluido (soft-delete) com audit trail |
+| Restaurar caso excluido | Mesmo pacote devolve os arquivos de um caso excluido aqui (`POST /cases/{id}/restore`); a cadeia antiga fica intacta e ganha o elo `case_restored` |
 
 O pacote **não contém chaves privadas** Ed25519.
 
@@ -243,9 +243,9 @@ Ordem típica:
 3. Cadeia SHA-256 (`chain_sequence`, encadeamento, digests).
 4. Assinaturas Ed25519 com chave do pacote.
 5. Manifestos e assinaturas de fechamento.
-6. Conflitos com base destino (caso/protocolo ativo; tombstone substituível).
+6. Conflitos com base destino (caso/protocolo ativo; caso excluído nesta instância).
 
-Retorno: relatório JSON (`valid`, `issues`, contagens de arquivos/cadeia, `replaceable_tombstone`).
+Retorno: relatório JSON (`valid`, `issues`, contagens de arquivos/cadeia, `conflicts.deleted_case`). Quando o caso foi excluído aqui, `deleted_case.message` traz o aviso "Este caso já existe aqui e foi excluído em DD/MM/AAAA por Fulano. Você pode restaurar o caso usando este mesmo pacote."
 
 **Não grava** no banco.
 
@@ -254,10 +254,10 @@ Retorno: relatório JSON (`valid`, `issues`, contagens de arquivos/cadeia, `repl
 ## 15. Fluxo de importação (`POST .../import?confirm=true`)
 
 1. Repete validação; aborta se inválido.
-2. Se tombstone com mesmo `case_id`: purge auditado (remove dados operacionais antigos).
+2. Caso com mesmo `case_id` excluído nesta instância: recusa (409) com o aviso de restauração. Nada é apagado.
 3. Cria stubs de usuários ausentes.
 4. Insere caso, evidências (extrai binários), jobs/stubs, registros, fechamentos.
-5. Registra `case_imported` com metadados (`source_origin`, `package_sha256`, `replaced_tombstone`).
+5. Registra `case_imported` com metadados (`source_origin`, `package_sha256`).
 6. Executa `verify_chain` pós-commit.
 
 ---
@@ -270,7 +270,7 @@ Retorno: relatório JSON (`valid`, `issues`, contagens de arquivos/cadeia, `repl
 | RN-XFER-02 | Validação verifica hashes, cadeia, assinaturas e fechamentos |
 | RN-XFER-03 | UUIDs originais preservados |
 | RN-XFER-04 | Usuários ausentes → stubs inativos |
-| RN-XFER-05 | Conflito com caso ativo → 409; tombstone → substituição auditada |
+| RN-XFER-05 | Conflito com caso ativo → 409; caso excluído aqui → 409 com aviso; volta só por restauração |
 | RN-XFER-06 | Elo `case_imported` na instância destino |
 | RN-XFER-07 | Não re-assina registros históricos |
 
@@ -303,7 +303,7 @@ Requer autenticação JWT. Import exige perfil que pode criar casos (perito/admi
 | Termo | Significado |
 |-------|-------------|
 | **VCP** | Verification Case Package — ZIP forense versionado |
-| **Tombstone** | Caso soft-deleted; protocolo renomeado; cadeia preservada |
+| **Tombstone** | Caso soft-deleted; protocolo renomeado; cadeia preservada; restaurável com o próprio VCP |
 | **Stub** | Usuário/job/evidência mínimo criado só para integridade referencial |
 | **Manifesto** | JSON em `package.json` + mapa de hashes de arquivos |
 | **Genesis** | Primeiro elo da cadeia (`previous_record_hash` nulo) |

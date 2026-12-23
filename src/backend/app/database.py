@@ -34,32 +34,24 @@ def _sqlite_foreign_keys(dbapi_conn, connection_record):
 
 
 @event.listens_for(engine, "connect")
-def _sqlite_immutability_trigger(dbapi_conn, connection_record):
-    """On SQLite, install a trigger that silently ignores UPDATEs on custody_records.
+def _sqlite_custody_guards(dbapi_conn, connection_record):
+    """SQLite: gatilhos que abortam UPDATE/DELETE em custody_records.
 
-    This makes UPDATE statements return rowcount==0, satisfying the immutability
-    contract in unit tests. PostgreSQL immutability will be enforced via GRANT/REVOKE
-    or a similar database-level mechanism in production.
+    PostgreSQL recebe a barreira equivalente via Alembic e ``ensure_custody_immutability_guards``.
     """
-    # Only apply to SQLite dialect
-    if hasattr(dbapi_conn, "execute"):
-        try:
-            cursor = dbapi_conn.cursor()
-            cursor.execute(
-                """
-                CREATE TRIGGER IF NOT EXISTS trg_custody_immutable
-                BEFORE UPDATE ON custody_records
-                BEGIN
-                    SELECT RAISE(IGNORE);
-                END;
-                """
-            )
-            cursor.close()
-        except Exception:
-            # If the table doesn't exist yet (e.g. during metadata.create_all),
-            # the trigger creation will fail — that's fine, it will be retried
-            # on the next connection.
-            pass
+    if engine.dialect.name != "sqlite":
+        return
+    from app.custody_guards import SQLITE_GUARD_STATEMENTS
+
+    cursor = dbapi_conn.cursor()
+    try:
+        for statement in SQLITE_GUARD_STATEMENTS:
+            cursor.execute(statement)
+    except Exception:
+        # Tabela ainda inexistente (antes do create_all): o startup instala depois.
+        pass
+    finally:
+        cursor.close()
 
 
 def get_db() -> Session:

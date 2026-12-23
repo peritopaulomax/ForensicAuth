@@ -23,6 +23,7 @@ from app.db_migrations import (
     ensure_migrate_analista_to_perito,
     ensure_migrate_em_andamento_to_aberto,
     ensure_custody_chain_sequence_column,
+    ensure_custody_immutability_guards,
     ensure_custody_job_fk_on_delete_set_null,
     ensure_custody_lifecycle_tables,
     ensure_custody_signing_columns,
@@ -77,6 +78,7 @@ async def lifespan(app: FastAPI):
     ensure_custody_job_fk_on_delete_set_null(engine)
     ensure_custody_chain_sequence_column(engine)
     ensure_custody_signing_columns(engine)
+    ensure_custody_immutability_guards(engine)
     ensure_custody_lifecycle_tables(engine)
     ensure_refresh_tokens_table(engine)
     ensure_analysis_job_progress_columns(engine)

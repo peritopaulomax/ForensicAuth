@@ -36,6 +36,28 @@ VCP     → pacote .vcp.zip nativo (export/import entre instâncias ForensicAuth
 
 Soft-delete de caso/evidência **não** apaga a cadeia de custódia.
 
+### Restaurar caso excluído
+
+Reimportar o VCP de um caso que foi excluído nesta instância é recusado (409)
+com o aviso "Este caso já existe aqui e foi excluído em DD/MM/AAAA por Fulano.
+Você pode restaurar o caso usando este mesmo pacote." Nada é apagado para
+abrir espaço ao pacote.
+
+`POST /cases/{id}/restore` (multipart, mesmo `.vcp.zip`; admin ou perito que
+criou o caso) desfaz a exclusão:
+
+1. exige cadeia local válida e o elo `case_deleted`;
+2. usa o pacote só como fonte de arquivos: cada um precisa bater com o SHA-256
+   da evidência e do snapshot assinado em `case_deleted`;
+3. tira a marca de excluído do caso e das evidências que estavam ativas,
+   devolve o protocolo original e o status anterior à exclusão;
+4. acrescenta o elo `case_restored` (quem, quando, hash do `case_deleted`,
+   `package_sha256`, arquivos devolvidos).
+
+Evidências com `evidence_deleted` próprio continuam excluídas. Resultados de
+análise apagados na exclusão não voltam (jobs ficam `purged`). Casos Peritus
+não são restauráveis por VCP. Falha em qualquer arquivo não altera nada.
+
 ### Exclusão e derivados
 
 Excluir uma evidência remove o arquivo do disco, marca `deleted_at`/`deleted_by` e grava `evidence_deleted`. **Derivados dela não caem por padrão** — são artefatos já custodiados, com proveniência autossuficiente no elo `derivative_saved`.
@@ -66,18 +88,38 @@ Na submissão do job, o backend congela a citação em `parameters.evidence_cita
 
 - Alembic: `alembic/` + `alembic.ini`  
 - Revisions versionadas: schema inicial (`20260625`), refresh tokens
-  (`20260728`) e remoção de `reports` (`20260730`).
+  (`20260728`), remoção de `reports` (`20260730`), `file_size` BIGINT e painel
+  hexadecimal (`20261222_*`) e custódia somente inserção (`20261223_custody_guard`).
 - Além do Alembic, `app/main.py` executa `ensure_*` de
   `app/db_migrations.py` em todo startup. Essa dupla responsabilidade é dívida
   arquitetural: valide a ordem e o schema após upgrades.
 
 ### Imutabilidade da custódia
 
-O SQLite instala `trg_custody_immutable` para negar `UPDATE`/`DELETE`. Não foi
-localizada proteção equivalente nas migrações PostgreSQL. Em produção, aplique
-trigger ou `REVOKE`, e prove com a mesma role usada pela aplicação que um
-`UPDATE custody_records ...` é negado. A convenção da camada de serviço não
-substitui a proteção do banco.
+`custody_records` é somente inserção **no próprio banco**. Os gatilhos ficam em
+`app/custody_guards.py` e são instalados pela revisão Alembic
+`20261223_custody_guard` e, de forma idempotente, por
+`ensure_custody_immutability_guards` em todo startup. Se a barreira não ficar
+ativa, a API não sobe.
+
+| Banco | Gatilhos | Efeito |
+|-------|----------|--------|
+| PostgreSQL | `trg_custody_no_update_delete`, `trg_custody_no_truncate` | `UPDATE`, `DELETE` e `TRUNCATE` levantam exceção |
+| SQLite | `trg_custody_no_update`, `trg_custody_no_delete` | `UPDATE` e `DELETE` abortam com erro (o antigo `trg_custody_immutable` ignorava em silêncio e é removido) |
+
+O startup **nunca reescreve elos**. A antiga reconciliação, que reconstruía e
+reassinava cadeias inconsistentes, foi removida: ela apagava a prova de
+adulteração. Cadeia inconsistente fica inválida na verificação. O selo só é
+criado no startup para casos sem selo cuja cadeia verifica, e cada criação vai
+para o log.
+
+Limite: o dono da tabela pode desativar gatilhos. Enquanto a aplicação usar a
+mesma role dona do schema, quem tem a credencial do banco continua sendo
+fronteira de confiança. Separar a role de migração da role de execução (sem
+DDL) é a próxima etapa.
+
+Auditoria somente leitura das cadeias: `python tools/audit_custody_chains.py`
+(a partir de `src/backend`). Rode antes e depois de cada atualização.
 
 ## Integrações de produto
 

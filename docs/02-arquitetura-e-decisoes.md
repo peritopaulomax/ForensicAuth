@@ -97,7 +97,8 @@ Sair da tela não encerra o job sozinho. O cliente mantém o job recuperável, r
 | Redis down | Alto | Detectar falha de dispatch; restaurar broker/workers |
 | Alterar `forensics/`/`vendor/` | Crítico | Teste de equivalência + aprovação |
 | ACL ausente em rota por `job_id` | Crítico | `get_accessible_job` nas rotas de status, resultado, arquivo e cancelamento; teste com dois peritos |
-| Custódia mutável no PostgreSQL | Crítico | Trigger/REVOKE no banco + teste de `UPDATE` negado |
+| Custódia mutável no banco | Alto (era Crítico) | Gatilhos negam `UPDATE`/`DELETE`/`TRUNCATE` (SQLite e PostgreSQL, `app/custody_guards.py`); startup não reescreve elos; teste em PostgreSQL real. Pendente: role de execução sem DDL, pois o dono da tabela ainda pode desativar gatilhos |
+| Restart ocultando adulteração | Crítico → mitigado | Reconciliação que reassinava cadeias removida; selo só para cadeia válida; `tools/audit_custody_chains.py` antes/depois de deploy |
 | DB e filesystem fora de sincronia | Alto | Backup/restore conjunto + verificação forense |
 | Template de produção incompleto | Alto | Completar env, validar Compose e executar smoke antes de dados reais |
 

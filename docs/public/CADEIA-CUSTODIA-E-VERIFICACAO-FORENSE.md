@@ -26,6 +26,7 @@ Registros são **somente inserção** (append-only). A aplicação não reescrev
 | Exclusão de evidência (soft-delete) | Sim | `evidence_deleted` |
 | Exclusão de derivado em cascata | Sim | `evidence_deleted` com `deletion_reason: parent_deleted` |
 | Exclusão de caso | Sim | `case_deleted` |
+| Restauração de caso excluído | Sim | `case_restored` |
 | Executar análise para preview | **Não** | — |
 | Salvar derivado ao caso | Sim | `derivative_saved` |
 | Compartilhar / revogar caso | Sim | `case_shared` / `case_unshared` |
@@ -175,6 +176,17 @@ A **verificação forense continua válida** após exclusão: os blocos de arqui
 
 Derivados cujo insumo foi excluído aparecem na aba Derivados marcados como **"insumo excluído"** — sinalização, não erro de integridade.
 
+## 6.5 Restauração de caso excluído
+
+Excluir um caso apaga os arquivos, mas mantém linhas e cadeia. Restaurar desfaz a exclusão no mesmo lugar, com a cadeia antiga inteira:
+
+1. O administrador (ou o perito que criou o caso) envia o pacote VCP do caso.
+2. O sistema exige que a cadeia local verifique e usa o pacote **só como fonte dos arquivos**: cada SHA-256 precisa bater com o da evidência e com o snapshot assinado no elo `case_deleted`.
+3. Caso e evidências que estavam ativas voltam; protocolo e status anteriores são recuperados.
+4. Entra o elo `case_restored` com autor, data, hash do `case_deleted` e `package_sha256`.
+
+A cadeia fica: `evidence_upload → … → case_deleted → case_restored`. Nenhum elo anterior é alterado. Evidências excluídas antes do caso continuam excluídas. Resultados de análise apagados na exclusão não voltam.
+
 ---
 
 ## 7. Proveniência de derivados (v1)
@@ -206,34 +218,36 @@ Reabertura gera novo elo auditado. Manifestos antigos permanecem verificáveis.
 
 | Cenário | Detecção |
 |---------|----------|
-| Editar registro antigo no PostgreSQL | `verify_chain` → `record_hash_mismatch` ou `previous_record_hash_mismatch` |
-| Reordenar ou apagar elos | `chain_sequence_gap` ou `unlinked_custody_records` |
+| Editar ou apagar registro no banco | Gatilho nega `UPDATE`/`DELETE`; se a barreira for desativada, `verify_chain` → `record_hash_mismatch`, `previous_record_hash_mismatch`, `chain_sequence_gap` ou `unlinked_custody_records` |
+| Apagar o último elo | Selo de fechamento → `custody_seal_invalid:last_record_hash_mismatch` |
+| Adulterar e reiniciar a API | Startup não reconstrói nem reassina; a cadeia continua inválida e nenhum selo novo é criado para ela |
 | Trocar bytes de evidência no disco | Verificação forense → `files.hash_mismatch` |
 | Apagar arquivo mantendo metadado | Verificação forense → `files.missing` |
 | Falsificar derivado sem proveniência coerente | `provenance.issues` |
 | Adicionar registro falso sem chave privada | Hash/sequência quebram; assinatura ausente ou inválida |
 | Importar VCP adulterado | Validação VCP falha (hashes, cadeia, assinaturas) antes de gravar |
-| Reimportar caso sem autorização | Conflito de protocolo/ID; tombstone exige purge auditado |
+| Reimportar caso sem autorização | Conflito de protocolo/ID; caso excluído aqui só volta por restauração (`case_restored`), nunca por substituição |
 
 ### Limitações
 
 - **Comprometimento root + chave Ed25519:** atacante com DB, disco e chave privada pode fabricar elos **aparentemente** válidos. Mitigação: HSM, segregação de duties, backup WORM, auditoria externa.
-- **PostgreSQL sem REVOKE:** imutabilidade depende da aplicação; recomenda-se política de banco em produção.
+- **Dono da tabela:** gatilhos podem ser desativados por quem é dono do schema. Enquanto a aplicação usar essa mesma credencial, quem a detém continua sendo fronteira de confiança. Mitigação: role de execução sem DDL, backup e auditoria periódica (`tools/audit_custody_chains.py`).
+- **Startup sela casos sem selo** quando a cadeia verifica (casos anteriores ao selo). Apagar o selo de um caso íntegro faz o startup selá-lo de novo; o evento vai para o log.
 - **Preview não custodiado:** artefatos em `results/` não são prova até o usuário salvar derivado.
 
 ---
 
 ## 10. Imutabilidade técnica
 
-- **SQLite (dev):** trigger bloqueia UPDATE em `custody_records`.
-- **PostgreSQL (prod):** recomenda-se `REVOKE UPDATE, DELETE` na tabela ou equivalente.
-- **Exceções controladas:** importação VCP e ferramentas administrativas usam janelas explícitas (`_allow_custody_record_updates`) — não disponíveis ao usuário comum.
+- **PostgreSQL:** gatilhos `trg_custody_no_update_delete` e `trg_custody_no_truncate` levantam exceção em `UPDATE`, `DELETE` e `TRUNCATE` (revisão Alembic `20261223_custody_guard`).
+- **SQLite:** gatilhos `trg_custody_no_update` e `trg_custody_no_delete` abortam com erro.
+- **Sem exceções na aplicação:** importação só insere; nada reescreve, reassina ou apaga elos. A API não sobe se a barreira não estiver ativa.
 
 ---
 
 ## 11. Exportação VCP e custódia
 
-O **Verification Case Package (VCP)** transporta a cadeia **com hashes e assinaturas originais** (sem re-assinar). A instância destino valida com a chave pública exportada e grava um novo elo `case_imported` referenciando tombstone substituído, se houver.
+O **Verification Case Package (VCP)** transporta a cadeia **com hashes e assinaturas originais** (sem re-assinar). A instância destino valida com a chave pública exportada e grava um novo elo `case_imported`. Se o caso foi excluído na própria instância destino, a importação é recusada e o caminho é restaurar (seção 6.5).
 
 Ver: [PACOTE-VERIFICATION-CASE-PACKAGE.md](PACOTE-VERIFICATION-CASE-PACKAGE.md).
 
