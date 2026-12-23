@@ -1,6 +1,6 @@
 # 16 — Correção dos parsers de contêineres (MP3, Ogg/Opus, ISOBMFF, JPEG)
 
-- **Status:** Baseline para execução (revisão do perito + mandato de implementação)
+- **Status:** Em execução — fases 0 a 6 no branch `spec-16-correcao-parsers-conteineres`; seção 12.4 permanece pendência
 - **Tipo:** plano de ação + especificação
 - **Base analisada:** commit `e8b175c` (17/12/2026)
 - **Audiência:** desenvolvedores, agentes de código, revisores forenses

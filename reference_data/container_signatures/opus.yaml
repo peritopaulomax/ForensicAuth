@@ -1,0 +1,47 @@
+schema_version: 1
+signatures_version: "1.0.0"
+note: >
+  Assinaturas herdadas do código anterior. Nenhuma tem amostra documentada
+  (versão do aplicativo, sistema, data de coleta, número de amostras e responsável).
+  Permanecem "não validadas" e não elevam a confiança.
+signatures:
+  - id: whatsapp-android-serial-0
+    platform: WhatsApp Android
+    validated: false
+    sample_count: 0
+    app_version: null
+    os: null
+    collected_at: null
+    responsible: null
+    features:
+      serial_number: 0
+  - id: whatsapp-ios-serial-100
+    platform: WhatsApp iOS
+    validated: false
+    sample_count: 0
+    app_version: null
+    os: null
+    collected_at: null
+    responsible: null
+    features:
+      serial_number: 100
+  - id: whatsapp-vendor
+    platform: WhatsApp
+    validated: false
+    sample_count: 0
+    app_version: null
+    os: null
+    collected_at: null
+    responsible: null
+    features:
+      vendor_contains: whatsapp
+  - id: whatsapp-preskip-104
+    platform: WhatsApp
+    validated: false
+    sample_count: 0
+    app_version: null
+    os: null
+    collected_at: null
+    responsible: null
+    features:
+      pre_skip: 104

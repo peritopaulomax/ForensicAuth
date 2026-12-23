@@ -71,13 +71,15 @@ class ENFAdapter(ForensicPlugin):
 1. Worker Celery chama `OpusParserAdapter.analyze(evidence_path, params)`
 2. Abre arquivo em modo binario
 3. Busca por paginas Ogg (`OggS` magic bytes)
-4. Para cada pagina: valida flags (BOS, EOS, CONT), serial number, granule position
-5. Extrai headers Opus: `OpusHead` (canais, pre-skip, input sample rate) e `OpusTags` (vendor string)
-6. Associa características a plataformas com "compatível com"; assinatura sem amostra documentada fica "não validada" e não eleva a confiança
+4. Para cada pagina: valida flags (BOS, EOS, CONT), serial number, granule position e CRC; o corpo da página não permanece em memória
+5. Extrai headers Opus: `OpusHead` (canais, pre-skip, input sample rate, família de mapeamento e tabela quando houver) e `OpusTags` (vendor string)
+6. Associa características a plataformas com "compatível com", a partir de `reference_data/container_signatures/opus.yaml`; assinatura sem amostra documentada fica "não validada" e não eleva a confiança
 7. Analisa TOC bytes dos pacotes de audio para verificar modo (SILK/Hybrid/CELT)
 8. Confere CRC Ogg, cobertura de bytes e o fim do arquivo; leitura parcial não afirma conformidade
 9. Gera relatorio textual com achados estruturados, cobertura e versão do parser
 10. Retorna dict com metrics e artifacts
+
+O parser MP3 aceita Layers I, II e III, reconhece APEv2, Lyrics3 e ID3v2 no fim, confere CRC de quadro Layer III quando presente e lê atraso, preenchimento e CRC da tag LAME.
 
 ## Fluxo Interno (Exemplo: WAV IMA ADPCM)
 

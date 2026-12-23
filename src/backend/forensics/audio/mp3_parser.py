@@ -9,6 +9,19 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+
+def mpeg_crc16(data: bytes) -> int:
+    """CRC-16 MPEG: poly 0x8005, init 0xFFFF, sem reflexao."""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x8005) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
 PARSER_VERSION = "2.0.0"
 SCHEMA_VERSION = 2
 ProgressCb = Optional[Callable[[int, str], None]]
@@ -38,10 +51,18 @@ class MP3Analyzer:
     # Bitrates em kbps para MPEG-1 Layer III
     BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 
                       160, 192, 224, 256, 320, 0]
+    BITRATES_V1_L2 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160,
+                      192, 224, 256, 320, 384, 0]
+    BITRATES_V1_L1 = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288,
+                      320, 352, 384, 416, 448, 0]
     
     # Bitrates para MPEG-2/2.5 Layer III
     BITRATES_V2_L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 
                       96, 112, 128, 144, 160, 0]
+    BITRATES_V2_L2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80,
+                      96, 112, 128, 144, 160, 0]
+    BITRATES_V2_L1 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144,
+                      160, 176, 192, 224, 256, 0]
     
     # Sample rates para MPEG-1
     SAMPLERATES_V1 = [44100, 48000, 32000, 0]
@@ -104,6 +125,10 @@ class MP3Analyzer:
         self.gaps: List[Dict[str, Any]] = []
         self.truncated: Optional[Dict[str, Any]] = None
         self.duration_structural: Optional[float] = None
+        self.duration_adjusted: Optional[float] = None
+        self.apev2: Optional[Dict[str, Any]] = None
+        self.lyrics3: Optional[Dict[str, Any]] = None
+        self.id3v2_trailing: Optional[Dict[str, Any]] = None
         self.parser_version = PARSER_VERSION
         self.schema_version = SCHEMA_VERSION
         self._progress_offset = -1
@@ -153,6 +178,10 @@ class MP3Analyzer:
         self.frames = []
         self.gaps = []
         self.truncated = None
+        self.duration_adjusted = None
+        self.apev2 = None
+        self.lyrics3 = None
+        self.id3v2_trailing = None
         with open(self.filepath, 'rb') as f:
             self.parse_id3v2(f)
             self.parse_id3v1(f)
@@ -202,15 +231,24 @@ class MP3Analyzer:
         version = self.VERSIONS.get(version_bits, "Unknown")
         layer = self.LAYERS.get(layer_bits, "Unknown")
         
-        # Selecionar tabelas corretas
+        # Selecionar tabelas corretas (Layers I, II e III)
+        tables = {
+            ("1", "I"): self.BITRATES_V1_L1,
+            ("1", "II"): self.BITRATES_V1_L2,
+            ("1", "III"): self.BITRATES_V1_L3,
+            ("2", "I"): self.BITRATES_V2_L1,
+            ("2", "II"): self.BITRATES_V2_L2,
+            ("2", "III"): self.BITRATES_V2_L3,
+            ("2.5", "I"): self.BITRATES_V2_L1,
+            ("2.5", "II"): self.BITRATES_V2_L2,
+            ("2.5", "III"): self.BITRATES_V2_L3,
+        }
+        bitrate_table = tables.get((version, layer))
         if version == "1":
-            bitrate_table = self.BITRATES_V1_L3 if layer == "III" else None
             samplerate_table = self.SAMPLERATES_V1
         elif version == "2":
-            bitrate_table = self.BITRATES_V2_L3 if layer == "III" else None
             samplerate_table = self.SAMPLERATES_V2
-        else:  # 2.5
-            bitrate_table = self.BITRATES_V2_L3 if layer == "III" else None
+        else:
             samplerate_table = self.SAMPLERATES_V25
         
         if not bitrate_table:
@@ -319,6 +357,89 @@ class MP3Analyzer:
                 return tag.decode("ascii")
         return None
 
+    def _side_info_size(self, header: Dict) -> int:
+        if header["version"] == "1":
+            return 17 if header["channel"] == "Mono" else 32
+        return 9 if header["channel"] == "Mono" else 17
+
+    def _check_frame_crc(self, mm: mmap.mmap, offset: int, header: Dict) -> None:
+        if not header.get("protection"):
+            return
+        if header.get("layer") != "III":
+            return
+        side = self._side_info_size(header)
+        crc_at = offset + 4
+        covered_end = crc_at + 2 + side
+        if covered_end > self.filesize or offset + header["size"] > self.filesize:
+            return
+        stored = struct.unpack(">H", mm[crc_at : crc_at + 2])[0]
+        covered = bytes(mm[offset + 2 : offset + 4]) + bytes(mm[crc_at + 2 : covered_end])
+        computed = mpeg_crc16(covered)
+        if stored != computed:
+            self._finding(
+                "MP3_CRC_FRAME",
+                "medium",
+                f"CRC do quadro em {offset} não confere: gravado {stored}, calculado {computed}",
+                [[offset, header["size"]]],
+                causes=["byte alterado", "quadro regravado sem CRC", "corrupção"],
+            )
+
+    def _ape_tag_at_end(self, mm: mmap.mmap, end: int) -> Optional[Dict[str, Any]]:
+        if end < 32:
+            return None
+        footer = bytes(mm[end - 32 : end])
+        if footer[:8] != b"APETAGEX":
+            return None
+        tag_size = struct.unpack("<I", footer[12:16])[0]
+        flags = struct.unpack("<I", footer[20:24])[0]
+        header_present = bool(flags & 0x80000000)
+        total = tag_size + (32 if header_present else 0)
+        if total < 32 or total > end:
+            return None
+        start = end - total
+        if header_present and bytes(mm[start : start + 8]) != b"APETAGEX":
+            return None
+        return {"start": start, "length": total, "kind": "apev2"}
+
+    def _ape_tag_at_start(self, mm: mmap.mmap, start: int, end: int) -> Optional[Dict[str, Any]]:
+        if start + 32 > end or bytes(mm[start : start + 8]) != b"APETAGEX":
+            return None
+        header = bytes(mm[start : start + 32])
+        tag_size = struct.unpack("<I", header[12:16])[0]
+        flags = struct.unpack("<I", header[20:24])[0]
+        if not (flags & 0x20000000):
+            return None
+        total = 32 + tag_size
+        if start + total > end:
+            return None
+        return {"start": start, "length": total, "kind": "apev2"}
+
+    def _lyrics3_at_end(self, mm: mmap.mmap, end: int) -> Optional[Dict[str, Any]]:
+        if end >= 15 and bytes(mm[end - 9 : end]) == b"LYRICS200":
+            size_field = bytes(mm[end - 15 : end - 9])
+            if size_field.isdigit():
+                size = int(size_field)
+                total = size + 15
+                start = end - total
+                if start >= 0 and bytes(mm[start : start + 11]) == b"LYRICSBEGIN":
+                    return {"start": start, "length": total, "kind": "lyrics3"}
+        if end >= 20 and bytes(mm[end - 9 : end]) == b"LYRICSEND":
+            window_start = max(0, end - 5120)
+            found = mm.rfind(b"LYRICSBEGIN", window_start, end)
+            if found != -1:
+                return {"start": found, "length": end - found, "kind": "lyrics3"}
+        return None
+
+    def _id3v2_ending_at(self, mm: mmap.mmap, end: int) -> Optional[Dict[str, Any]]:
+        search_from = max(0, end - (1 << 20))
+        pos = mm.rfind(b"ID3", search_from, end)
+        while pos != -1:
+            total = self._id3v2_tag_size(mm, pos)
+            if total and pos + total == end:
+                return {"start": pos, "length": total, "kind": "id3v2"}
+            pos = mm.rfind(b"ID3", search_from, pos)
+        return None
+
     def parse_frames(self, f) -> None:
         """Percorre toda a região de áudio, registrando lacunas e truncamento."""
         if self.filesize == 0:
@@ -345,12 +466,35 @@ class MP3Analyzer:
             regions.append({"start": 0, "length": size, "kind": "id3v2", "status": "recognized"})
             recognized += size
             offset = size
+        start_ape = self._ape_tag_at_start(mm, offset, self.filesize)
+        if start_ape:
+            regions.append({**start_ape, "status": "recognized"})
+            recognized += start_ape["length"]
+            offset += start_ape["length"]
+            self.apev2 = start_ape
         self.audio_start = offset
         audio_end = self.filesize
         if self.id3v1:
             audio_end = self.filesize - 128
             regions.append({"start": audio_end, "length": 128, "kind": "id3v1", "status": "recognized"})
             recognized += 128
+        while audio_end > offset:
+            trailing = (
+                self._ape_tag_at_end(mm, audio_end)
+                or self._lyrics3_at_end(mm, audio_end)
+                or self._id3v2_ending_at(mm, audio_end)
+            )
+            if not trailing or trailing["start"] < offset:
+                break
+            regions.append({**trailing, "status": "recognized"})
+            recognized += trailing["length"]
+            if trailing["kind"] == "apev2":
+                self.apev2 = trailing
+            elif trailing["kind"] == "lyrics3":
+                self.lyrics3 = trailing
+            else:
+                self.id3v2_trailing = trailing
+            audio_end = trailing["start"]
         self._progress(offset, force=True)
         first_audio_seen = False
         prev_params = None
@@ -426,6 +570,7 @@ class MP3Analyzer:
                 else:
                     frame_kind = "mp3_frame"
                     first_audio_seen = True
+                    self._check_frame_crc(mm, offset, header)
                 self.frames.append(frame)
                 regions.append({"start": offset, "length": header["size"], "kind": frame_kind, "status": "recognized"})
                 recognized += header["size"]
@@ -518,6 +663,16 @@ class MP3Analyzer:
             audio_frames += 1
             audio_bytes += frame.size
         self.duration_structural = duration
+        self.duration_adjusted = None
+        if self.vbr_header and self.frames:
+            delay = self.vbr_header.get("encoder_delay")
+            padding = self.vbr_header.get("encoder_padding")
+            rate = self.frames[0].samplerate
+            if isinstance(delay, int) and isinstance(padding, int) and rate:
+                samples = duration * rate
+                adjusted_samples = samples - delay - padding
+                if adjusted_samples >= 0:
+                    self.duration_adjusted = adjusted_samples / rate
         if self.vbr_header:
             declared_frames = self.vbr_header.get("frames")
             declared_bytes = self.vbr_header.get("bytes")
@@ -612,15 +767,24 @@ class MP3Analyzer:
                 self.vbr_header['quality'] = quality
                 offset += 4
         
-        # Procurar LAME tag
+        # Procurar LAME tag e campos de atraso, preenchimento e CRC
         if len(data) >= offset + 9:
-            lame_data = data[offset:offset+9]
-            if lame_data[:4] == b'LAME' or b'LAME' in lame_data:
+            lame_data = data[offset:offset + 36]
+            encoder_name = lame_data[:9]
+            if encoder_name[:4] == b"LAME" or b"LAME" in encoder_name:
                 try:
-                    lame_version = lame_data[:9].decode('ascii', errors='ignore')
-                    self.vbr_header['encoder'] = lame_version.strip()
+                    self.vbr_header["encoder"] = encoder_name.decode("ascii", errors="ignore").strip()
                 except (UnicodeDecodeError, ValueError):
                     self.vbr_header["encoder"] = None
+                if len(lame_data) >= 24:
+                    packed = lame_data[21:24]
+                    self.vbr_header["encoder_delay"] = (packed[0] << 4) | (packed[1] >> 4)
+                    self.vbr_header["encoder_padding"] = ((packed[1] & 0x0F) << 8) | packed[2]
+                if len(lame_data) >= 34:
+                    self.vbr_header["music_length"] = struct.unpack(">I", lame_data[28:32])[0]
+                    self.vbr_header["music_crc"] = struct.unpack(">H", lame_data[32:34])[0]
+                if len(lame_data) >= 36:
+                    self.vbr_header["info_crc"] = struct.unpack(">H", lame_data[34:36])[0]
     
     def parse_vbri_header(self, data: bytes) -> None:
         """
@@ -1038,11 +1202,23 @@ class MP3Analyzer:
                     lines.append(f"  Total Bytes     : {self.vbr_header['bytes']:,}")
                 if 'encoder' in self.vbr_header:
                     lines.append(f"  *** Encoder     : {self.vbr_header['encoder']}")
+                if "encoder_delay" in self.vbr_header:
+                    lines.append(f"  Atraso LAME     : {self.vbr_header['encoder_delay']} amostras")
+                    lines.append(f"  Preenchimento   : {self.vbr_header.get('encoder_padding')} amostras")
+                if "music_crc" in self.vbr_header:
+                    lines.append(f"  CRC LAME música : {self.vbr_header['music_crc']}")
+                if "info_crc" in self.vbr_header:
+                    lines.append(f"  CRC LAME Info   : {self.vbr_header['info_crc']}")
             
             # Calcular duração
             duration = self.duration_structural if self.duration_structural is not None else 0.0
             lines.append("")
             lines.append(f"  Duração estrutural: {duration:.2f} segundos ({duration/60:.2f} minutos)")
+            if self.duration_adjusted is not None:
+                lines.append(
+                    f"  Duração ajustada: {self.duration_adjusted:.2f} segundos "
+                    f"({self.duration_adjusted/60:.2f} minutos)"
+                )
             cov = self.coverage or {}
             lines.append(
                 f"  Cobertura: examinados {cov.get('scanned_bytes', 0)} / {self.filesize} bytes; "
@@ -1078,6 +1254,21 @@ class MP3Analyzer:
             
             lines.append("")
         
+        if self.apev2:
+            lines.append("-" * 80)
+            lines.append(f"[APEv2] Tag em {self.apev2['start']}, {self.apev2['length']} bytes")
+            lines.append("")
+        if self.lyrics3:
+            lines.append("-" * 80)
+            lines.append(f"[Lyrics3] Tag em {self.lyrics3['start']}, {self.lyrics3['length']} bytes")
+            lines.append("")
+        if self.id3v2_trailing:
+            lines.append("-" * 80)
+            lines.append(
+                f"[ID3v2 no fim] Tag em {self.id3v2_trailing['start']}, {self.id3v2_trailing['length']} bytes"
+            )
+            lines.append("")
+
         # ID3v1
         if self.id3v1:
             lines.append("-" * 80)

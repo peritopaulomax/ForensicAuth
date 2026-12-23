@@ -8,6 +8,7 @@ import os
 import struct
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 PARSER_VERSION = "2.0.0"
@@ -43,6 +44,32 @@ def _signed_granule(raw: int) -> int:
     return -1 if raw == 0xFFFFFFFFFFFFFFFF else raw
 
 
+def load_opus_signatures() -> Dict[str, Any]:
+    """Carrega a base versionada. Assinatura sem amostra permanece não validada."""
+    try:
+        from core.reference_data.paths import project_root
+
+        root = project_root()
+    except Exception:
+        root = Path(__file__).resolve().parents[4]
+    path = root / "reference_data" / "container_signatures" / "opus.yaml"
+    if not path.is_file():
+        return {"signatures_version": None, "signatures": []}
+    import yaml
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    signatures = []
+    for item in data.get("signatures") or []:
+        sample_count = int(item.get("sample_count") or 0)
+        documented = bool(item.get("validated")) and sample_count > 0 and item.get("responsible")
+        signatures.append({**item, "validated": documented})
+    return {
+        "signatures_version": data.get("signatures_version"),
+        "signatures": signatures,
+        "path": "reference_data/container_signatures/opus.yaml",
+    }
+
+
 @dataclass
 class OggPage:
     offset: int
@@ -71,7 +98,8 @@ class OggPage:
 
     @property
     def total_size(self) -> int:
-        return 27 + len(self.segments) + len(self.data)
+        body = len(self.data) if self.data else sum(self.segments)
+        return 27 + len(self.segments) + body
 
 
 @dataclass
@@ -82,6 +110,9 @@ class OpusIDHeader:
     input_sample_rate: int
     output_gain: int
     channel_mapping: int
+    stream_count: Optional[int] = None
+    coupled_count: Optional[int] = None
+    channel_map: Optional[List[int]] = None
 
     def get_output_gain_db(self) -> float:
         return self.output_gain / 256.0
@@ -331,7 +362,7 @@ class OggOpusAnalyzer:
             page_sequence=sequence,
             checksum=checksum,
             segments=segments,
-            data=bytes(buf[offset + header_len : page_end]),
+            data=b"",
             crc_computed=computed,
             crc_ok=computed == checksum,
         )
@@ -453,40 +484,61 @@ class OggOpusAnalyzer:
             "stop_reason": None if scanned == self.filesize else "varredura incompleta",
         }
 
+    def _bytes_from_ranges(self, mm, ranges: List[List[int]], limit: Optional[int] = None) -> bytes:
+        out = bytearray()
+        for start, length in ranges:
+            take = length if limit is None else min(length, max(0, limit - len(out)))
+            if take <= 0:
+                break
+            out.extend(mm[start : start + take])
+            if limit is not None and len(out) >= limit:
+                break
+        return bytes(out)
+
     def _reassemble_packets(self) -> None:
         self.packets = []
-        current = bytearray()
         ranges: List[List[int]] = []
         open_packet = False
-        for page in self.pages:
-            pos = 0
-            if page.is_continued and not open_packet and current:
-                open_packet = True
-            for seg in page.segments:
-                chunk = page.data[pos : pos + seg]
-                abs_start = page.offset + 27 + len(page.segments) + pos
-                current.extend(chunk)
-                if seg:
-                    ranges.append([abs_start, seg])
-                open_packet = True
-                pos += seg
-                if seg < 255:
-                    self.packets.append({"data": bytes(current), "ranges": ranges})
-                    current = bytearray()
-                    ranges = []
-                    open_packet = False
-            # continuation flag vs segments
-            ends_with_continue = bool(page.segments) and page.segments[-1] == 255
-            # flag is about THIS page starting with continuation, checked below
-        if current:
-            self.packets.append({"data": bytes(current), "ranges": ranges, "incomplete": True})
+        handle = None
+        mm = None
+        try:
+            if self.filesize:
+                handle = open(self.filepath, "rb")
+                mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            for page in self.pages:
+                body_off = page.offset + 27 + len(page.segments)
+                pos = 0
+                if page.is_continued and not open_packet and ranges:
+                    open_packet = True
+                for seg in page.segments:
+                    abs_start = body_off + pos
+                    if seg:
+                        ranges.append([abs_start, seg])
+                    open_packet = True
+                    pos += seg
+                    if seg < 255:
+                        if mm is not None and len(self.packets) < 2:
+                            payload = self._bytes_from_ranges(mm, ranges)
+                        elif mm is not None:
+                            payload = self._bytes_from_ranges(mm, ranges, 8)
+                        else:
+                            payload = b""
+                        self.packets.append({"data": payload, "ranges": ranges})
+                        ranges = []
+                        open_packet = False
+        finally:
+            if mm is not None:
+                mm.close()
+            if handle is not None:
+                handle.close()
+        if ranges:
+            self.packets.append({"data": b"", "ranges": ranges, "incomplete": True})
             self._finding(
                 "OGG_TRUNCATED",
                 "medium",
                 "Pacote incompleto no fim do fluxo",
                 ranges,
             )
-        # continuation flag check
         prev_continues = False
         for i, page in enumerate(self.pages):
             if page.is_continued != prev_continues:
@@ -502,8 +554,11 @@ class OggOpusAnalyzer:
         if not self.packets and self.pages:
             self._reassemble_packets()
         if not self.packets:
-            if self.pages:
+            if self.pages and self.pages[0].data:
                 payload = self.pages[0].data
+            elif self.pages:
+                self._reassemble_packets()
+                payload = self.packets[0]["data"] if self.packets else b""
             else:
                 self.errors.append("Nenhuma página Ogg encontrada")
                 return None
@@ -528,9 +583,50 @@ class OggOpusAnalyzer:
             output_gain=output_gain,
             channel_mapping=channel_mapping,
         )
-        if channel_mapping != 0 and len(payload) >= 21:
-            # family with extra table: record as recognized but not fully interpreted
-            pass
+        if channel_mapping == 0:
+            if channels not in (1, 2):
+                self._finding(
+                    "OPUS_MAPPING",
+                    "medium",
+                    f"Família de mapeamento 0 com {channels} canais",
+                    self.packets[0].get("ranges") if self.packets else [],
+                )
+        elif channel_mapping in (1, 255):
+            needed = 21 + channels
+            if len(payload) < needed:
+                self._finding(
+                    "OPUS_MAPPING",
+                    "medium",
+                    "Tabela de mapeamento de canais incompleta",
+                    self.packets[0].get("ranges") if self.packets else [],
+                )
+            else:
+                stream_count = payload[19]
+                coupled_count = payload[20]
+                channel_map = list(payload[21 : 21 + channels])
+                self.id_header.stream_count = stream_count
+                self.id_header.coupled_count = coupled_count
+                self.id_header.channel_map = channel_map
+                coded = stream_count + coupled_count
+                invalid = (
+                    stream_count < 1
+                    or coupled_count > stream_count
+                    or any(item != 255 and item >= coded for item in channel_map)
+                )
+                if invalid:
+                    self._finding(
+                        "OPUS_MAPPING",
+                        "medium",
+                        "Tabela de mapeamento de canais inconsistente",
+                        self.packets[0].get("ranges") if self.packets else [],
+                    )
+        else:
+            self._finding(
+                "OPUS_MAPPING",
+                "info",
+                f"Família de mapeamento {channel_mapping} reservada; tabela adicional não definida pela RFC 7845",
+                self.packets[0].get("ranges") if self.packets else [],
+            )
         return self.id_header
 
     def parse_comment_header(self) -> Optional[OpusCommentHeader]:
@@ -592,12 +688,27 @@ class OggOpusAnalyzer:
             "validated": False,
             "note": "Assinatura não validada; valor isolado não eleva confiança.",
         }
-        if serial == 0:
+        base = load_opus_signatures()
+        matched = None
+        for item in base.get("signatures") or []:
+            features = item.get("features") or {}
+            if features.get("serial_number") == serial:
+                matched = item
+                break
+        if matched and not matched.get("validated"):
+            result["platform_signature"] = (
+                f"compatível com {matched.get('platform')} (não validada)"
+            )
+        elif matched:
+            result["platform_signature"] = f"compatível com {matched.get('platform')}"
+            result["validated"] = True
+        elif serial == 0:
             result["platform_signature"] = "compatível com WhatsApp Android (não validada)"
         elif serial == 100:
             result["platform_signature"] = "compatível com WhatsApp iOS (não validada)"
         else:
             result["platform_signature"] = "serial sem correspondência validada"
+        result["signatures_version"] = base.get("signatures_version")
         return result
 
     def validate_structure(self) -> None:
@@ -713,15 +824,28 @@ class OggOpusAnalyzer:
         vendor = (origin["vendor"] or "").lower()
         serial = self.pages[0].serial_number if self.pages else None
         pre_skip = self.id_header.pre_skip if self.id_header else None
-        if "whatsapp" in vendor:
-            origin["favorable"].append("vendor contém whatsapp")
-            origin["encoder_type"] = "WhatsApp"
-        if pre_skip == 104:
-            origin["favorable"].append("pre-skip 104 (não validado)")
-        if serial == 0:
-            origin["favorable"].append("serial 0 (não validado)")
-        if serial == 100:
-            origin["favorable"].append("serial 100 (não validado)")
+        base = load_opus_signatures()
+        origin["signatures_version"] = base.get("signatures_version")
+        for item in base.get("signatures") or []:
+            features = item.get("features") or {}
+            mark = "" if item.get("validated") else " (não validado)"
+            if features.get("vendor_contains") and features["vendor_contains"] in vendor:
+                origin["favorable"].append(f"vendor contém {features['vendor_contains']}{mark}")
+                origin["encoder_type"] = str(item.get("platform") or "WhatsApp")
+            if "pre_skip" in features and pre_skip == features.get("pre_skip"):
+                origin["favorable"].append(f"pre-skip {pre_skip}{mark}")
+            if "serial_number" in features and serial == features.get("serial_number"):
+                origin["favorable"].append(f"serial {serial}{mark}")
+        if not base.get("signatures"):
+            if "whatsapp" in vendor:
+                origin["favorable"].append("vendor contém whatsapp")
+                origin["encoder_type"] = "WhatsApp"
+            if pre_skip == 104:
+                origin["favorable"].append("pre-skip 104 (não validado)")
+            if serial == 0:
+                origin["favorable"].append("serial 0 (não validado)")
+            if serial == 100:
+                origin["favorable"].append("serial 100 (não validado)")
         if origin["favorable"]:
             origin["confidence"] = "compatível"
             origin["likely_source"] = "compatível com origem declarada; assinatura não validada"
@@ -751,6 +875,12 @@ class OggOpusAnalyzer:
                 f"OpusHead: {self.id_header.channels} canal(is), pre-skip {self.id_header.pre_skip}, "
                 f"{self.id_header.get_sample_rate_description()}"
             )
+            if self.id_header.channel_mapping:
+                lines.append(
+                    f"Mapeamento: família {self.id_header.channel_mapping}, "
+                    f"fluxos {self.id_header.stream_count}, acoplados {self.id_header.coupled_count}, "
+                    f"tabela {self.id_header.channel_map}"
+                )
         if self.comment_header:
             lines.append(f"Vendor: {self.comment_header.vendor}")
             for item in self.comment_header.comments_ordered:

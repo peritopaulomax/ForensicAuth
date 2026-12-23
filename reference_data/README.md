@@ -16,6 +16,7 @@ Paths canônicos de código: `src/backend/core/reference_data/paths.py`.
 - `*/populations/` — defaults / presets
 - `*/features/` — scores + embeddings (runtime)
 - `cache/` — joblib LR (regenerável)
+- `container_signatures/opus.yaml` — assinaturas de origem Ogg/Opus; sem amostra documentada ficam "não validadas"
 
 ## Roots
 

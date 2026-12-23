@@ -245,7 +245,7 @@ def test_l_defects_confirmation_record():
     record["MP3-06"] = 'return 1152 if frame.version == "1" else 576' in src_mp3
     record["MP3-09"] = "encoding == 2" in src_mp3.split("def decode_comm_frame")[1][:2000]
     record["MP3-10"] = "unsync" in src_mp3.lower()
-    record["MP3-14"] = 'bitrate_table = self.BITRATES_V1_L3 if layer == "III" else None' in src_mp3
+    record["MP3-14"] = "BITRATES_V1_L2" in src_mp3 and "BITRATES_V1_L1" in src_mp3
     record["MP3-21"] = "while pos < len(data) - 10:" not in src_mp3
     record["OPUS-11"] = hasattr(OggOpusAnalyzer(str(AUDIO / "a.opus")), "comment_header")
     record["OPUS-13"] = "OGG_TRUNCATED" in src_opus
@@ -673,5 +673,158 @@ def test_jpeg_markers_source_does_not_use_read_bytes():
     dump = Path("src/backend/core/metadata/jpeg_structure_dump.py").read_text(encoding="utf-8")
     assert "read_bytes()" not in src
     assert "read_bytes()" not in dump
+
+
+def _mpeg_header(*, version_bits: int, layer_bits: int, bitrate_idx: int, sr_idx: int, crc: bool = False, channel: int = 0) -> bytes:
+    header = 0x7FF << 21
+    header |= (version_bits & 3) << 19
+    header |= (layer_bits & 3) << 17
+    header |= (0 if crc else 1) << 16
+    header |= (bitrate_idx & 15) << 12
+    header |= (sr_idx & 3) << 10
+    header |= (channel & 3) << 6
+    return header.to_bytes(4, "big")
+
+
+def _mpeg_crc16(data: bytes) -> int:
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x8005) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
+def test_mp3_14_layer_ii_frames_are_accepted(tmp_path: Path):
+    header = _mpeg_header(version_bits=3, layer_bits=2, bitrate_idx=8, sr_idx=0)
+    frame_size = int(144 * 128 * 1000 / 44100)
+    blob = (header + bytes(frame_size - 4)) * 3
+    path = tmp_path / "layer2.mp3"
+    path.write_bytes(blob)
+    analyzer = MP3Analyzer(str(path))
+    analyzer.analyze()
+    assert len(analyzer.frames) == 3
+    assert analyzer.frames[0].layer == "II"
+    assert analyzer.frames[0].bitrate == 128
+    assert analyzer._samples_per_frame(analyzer.frames[0]) == 1152
+    assert analyzer.coverage["complete"] is True
+
+
+def test_mp3_15_trailing_ape_lyrics_and_id3_are_recognized(tmp_path: Path):
+    base = (AUDIO / "a.mp3").read_bytes()
+    ape = b"APETAGEX" + struct.pack("<I", 2000) + struct.pack("<I", 32) + struct.pack("<I", 0) + struct.pack("<I", 0) + bytes(8)
+    lyrics_body = b"LYRICSBEGIN" + b"nota"
+    lyrics = lyrics_body + f"{len(lyrics_body):06d}".encode("ascii") + b"LYRICS200"
+    id3 = b"ID3" + bytes([4, 0, 0, 0, 0, 0, 0])
+    path = tmp_path / "tags.mp3"
+    path.write_bytes(base + lyrics + ape + id3)
+    analyzer = MP3Analyzer(str(path))
+    report = analyzer.analyze()
+    kinds = {region["kind"] for region in analyzer.regions}
+    assert "lyrics3" in kinds
+    assert "apev2" in kinds
+    assert "id3v2" in kinds
+    assert analyzer.coverage["complete"] is True
+    assert analyzer.coverage["unrecognized_bytes"] == 0
+    assert "MP3_GAP" not in {item["code"] for item in analyzer.findings_v2}
+    assert "APEv2" in report and "Lyrics3" in report
+
+
+def test_mp3_16_frame_crc_and_lame_fields(tmp_path: Path):
+    header = _mpeg_header(version_bits=3, layer_bits=1, bitrate_idx=9, sr_idx=0, crc=True)
+    frame_size = int(144 * 128 * 1000 / 44100)
+    side = bytes(32)
+    covered = header[2:4] + side
+    crc = _mpeg_crc16(covered)
+    frame = header + struct.pack(">H", crc) + side + bytes(frame_size - 4 - 2 - 32)
+    good = tmp_path / "crc_ok.mp3"
+    good.write_bytes(frame * 3)
+    analyzer = MP3Analyzer(str(good))
+    analyzer.analyze()
+    assert "MP3_CRC_FRAME" not in {item["code"] for item in analyzer.findings_v2}
+
+    bad_frame = header + struct.pack(">H", crc ^ 0xFFFF) + side + bytes(frame_size - 4 - 2 - 32)
+    bad = tmp_path / "crc_bad.mp3"
+    bad.write_bytes(bad_frame + frame + frame)
+    analyzer_bad = MP3Analyzer(str(bad))
+    analyzer_bad.analyze()
+    assert "MP3_CRC_FRAME" in {item["code"] for item in analyzer_bad.findings_v2}
+
+    info = bytearray(frame_size)
+    info[0:4] = _mpeg_header(version_bits=3, layer_bits=1, bitrate_idx=9, sr_idx=0)
+    info[36:40] = b"Info"
+    lame_at = 44
+    info[lame_at : lame_at + 9] = b"LAME3.100"
+    delay, padding = 576, 1200
+    info[lame_at + 21] = (delay >> 4) & 0xFF
+    info[lame_at + 22] = ((delay & 0x0F) << 4) | ((padding >> 8) & 0x0F)
+    info[lame_at + 23] = padding & 0xFF
+    info[lame_at + 32 : lame_at + 34] = struct.pack(">H", 0xABCD)
+    audio = bytes(info) + ( _mpeg_header(version_bits=3, layer_bits=1, bitrate_idx=9, sr_idx=0) + bytes(frame_size - 4) ) * 2
+    lame_path = tmp_path / "lame.mp3"
+    lame_path.write_bytes(audio)
+    lame = MP3Analyzer(str(lame_path))
+    report = lame.analyze()
+    assert lame.vbr_header["encoder_delay"] == delay
+    assert lame.vbr_header["encoder_padding"] == padding
+    assert lame.vbr_header["music_crc"] == 0xABCD
+    assert lame.duration_adjusted is not None
+    assert "Duração ajustada" in report
+    assert "Duração estrutural" in report
+
+
+def test_opus_15_mapping_family_table(tmp_path: Path):
+    serial = 0x22222222
+    head = bytearray(b"OpusHead")
+    head += struct.pack("<BBHIHB", 1, 6, 312, 48000, 0, 1)
+    head += struct.pack("<BB", 4, 2)
+    head += bytes([0, 1, 2, 3, 4, 5])
+    blob = b"".join(
+        [
+            _ogg_page(bytes(head), serial=serial, sequence=0, granule=0, header_type=0x02),
+            _ogg_page(_opus_tags([]), serial=serial, sequence=1, granule=0, header_type=0x00),
+            _ogg_page(b"\x78\x00", serial=serial, sequence=2, granule=960, header_type=0x04),
+        ]
+    )
+    path = tmp_path / "map.opus"
+    path.write_bytes(blob)
+    analyzer = OggOpusAnalyzer(str(path))
+    report = analyzer.analyze()
+    assert analyzer.id_header.channel_mapping == 1
+    assert analyzer.id_header.stream_count == 4
+    assert analyzer.id_header.coupled_count == 2
+    assert analyzer.id_header.channel_map == [0, 1, 2, 3, 4, 5]
+    assert "Mapeamento" in report
+
+
+def test_opus_16_audio_payload_is_not_retained():
+    analyzer = OggOpusAnalyzer(str(AUDIO / "a.opus"))
+    analyzer.analyze()
+    assert analyzer.pages
+    assert all(page.data == b"" for page in analyzer.pages)
+    assert analyzer.packets[0]["data"].startswith(b"OpusHead")
+    assert analyzer.packets[1]["data"].startswith(b"OpusTags")
+    audio_packets = [pkt for pkt in analyzer.packets[2:] if pkt.get("data")]
+    assert audio_packets
+    assert all(len(pkt["data"]) <= 8 for pkt in audio_packets)
+    assert len(analyzer.toc_analysis) == GOLDEN["opus"]["a.opus"]["audio_packet_count"]
+
+
+def test_opus_signatures_remain_unvalidated():
+    from forensics.audio.opus_parser import load_opus_signatures
+
+    base = load_opus_signatures()
+    assert base["signatures_version"] == "1.0.0"
+    assert base["signatures"]
+    assert all(item["validated"] is False for item in base["signatures"])
+    analyzer = OggOpusAnalyzer(str(AUDIO / "a.opus"))
+    analyzer.analyze()
+    origin = analyzer.identify_origin()
+    assert origin["validated"] is False
+    assert origin["confidence"] in {"insuficiente", "compatível"}
+    assert "ALTA" not in str(origin)
 
 
