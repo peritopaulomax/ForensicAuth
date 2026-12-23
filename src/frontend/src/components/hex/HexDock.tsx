@@ -19,6 +19,8 @@ interface Props {
   hits: DockHit[];
   searchQuery: string;
   onFinding: (finding: Finding) => void;
+  /** Motivo da leitura parcial; `null` quando a estrutura foi lida até o fim. */
+  partialReason: string | null;
   onHit: (index: number) => void;
   pathAt: (offset: number) => PathItem[] | null;
   templates: number;
@@ -31,18 +33,28 @@ function FindingsTab({
   findings,
   preparing,
   onFinding,
+  partialReason,
 }: {
   findings: Finding[] | null;
   preparing: boolean;
   onFinding: (f: Finding) => void;
+  partialReason: string | null;
 }) {
   if (preparing) return <span className="mut">Os achados aparecem quando a leitura da estrutura terminar.</span>;
   if (findings == null) return <span className="mut">Carregando achados…</span>;
+  const partial =
+    partialReason != null ? (
+      <p className="mut">
+        Leitura parcial{partialReason ? ` (${partialReason})` : ""}. O que não foi lido não passou pelas verificações.
+      </p>
+    ) : null;
   if (!findings.length) {
+    if (partial) return <>Nenhuma das verificações encontrou inconsistência no que foi lido. {partial}</>;
     return <>Todos os bytes foram examinados. Nenhuma das verificações encontrou inconsistência. Isso não exclui edição prévia.</>;
   }
   return (
     <>
+      {partial}
       {findings.map((q, i) => {
         const sev = SEVERITY_TEXT[q.severity] ?? q.severity;
         return (
@@ -137,7 +149,7 @@ export default function HexDock(p: Props) {
         ))}
       </div>
       <div className="hx-body">
-        {p.tab === "ach" ? <FindingsTab findings={p.findings} preparing={p.preparing} onFinding={p.onFinding} /> : null}
+        {p.tab === "ach" ? <FindingsTab findings={p.findings} preparing={p.preparing} onFinding={p.onFinding} partialReason={p.partialReason} /> : null}
         {p.tab === "bus" ? <SearchTab hits={p.hits} onHit={p.onHit} pathAt={p.pathAt} /> : null}
         {p.tab !== "ach" && p.tab !== "bus" ? p.pane : null}
       </div>

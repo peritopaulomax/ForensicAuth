@@ -1073,6 +1073,7 @@ export default function HexWorkbench({ evidenceId, evidences, backHref, onEviden
             onTab={openTab}
             findings={ready ? findings : null}
             preparing={!ready}
+            partialReason={info?.partial ? (info.stop_reason ?? "") : null}
             repeats={repeatState?.result ? repeatState.result.repeats.length + repeatState.result.periodic.length : repeats}
             hits={dockHits}
             searchQuery={query}
