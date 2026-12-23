@@ -62,6 +62,32 @@ MIME_TYPE_MAP = {
     "text/json": "documento",
 }
 
+# Todo formato que o inspetor hexadecimal le precisa constar aqui (test_evidence.py confere).
+AUDIO_EXTENSIONS = frozenset(
+    ".mp3 .wav .wave .bwf .rf64 .ogg .opus .oga .m4a .aac .adts .flac .amr .awb .wma .mka .rmi".split()
+)
+EXTENSIONS_BY_TYPE = {
+    "imagem": frozenset(
+        (
+            ".jpg .jpeg .png .gif .tiff .tif .bmp .webp .heic .heif .hif .ani .cdr .jb2 .jbig2 "
+            ".jp2 .jpx .j2k .jpf .j2c .jpc .jpm .dng .nef .cr2 .arw .gpr"
+        ).split()
+    ),
+    "video": frozenset(
+        (
+            ".mp4 .m4v .mov .3gp .3g2 .avi .divx .mpeg .mpg .ts .mts .m2ts .m2t .tod "
+            ".mkv .mks .webm .wmv .asf"
+        ).split()
+    ),
+    "pdf": frozenset({".pdf"}),
+    "documento": frozenset(
+        (
+            ".zip .docx .docm .dotx .xlsx .xlsm .pptx .pptm .vsdx .odt .ods .odp .epub .apk .jar .kmz "
+            ".xml .xmp .plist .kml .gpx .xsd .xsl .rss .json .geojson"
+        ).split()
+    ),
+}
+
 # Compatibilidade com testes e chamadas antigas. O limite efetivo vem de Settings.
 MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024
 
@@ -96,21 +122,16 @@ class EvidenceService:
         """Infer evidence type from MIME type or filename extension."""
         ext = Path(filename).suffix.lower()
         # Extensao de audio vence MIME ambiguo (browsers mandam video/mp4 para .m4a).
-        if ext in (".mp3", ".wav", ".ogg", ".opus", ".oga", ".m4a", ".aac"):
+        if ext in AUDIO_EXTENSIONS:
             return "audio"
         if mime_type:
             mapped = MIME_TYPE_MAP.get(mime_type.lower())
             if mapped:
                 return mapped
         # Extension when MIME is missing or unmapped.
-        if ext in (".jpg", ".jpeg", ".png", ".tiff", ".tif", ".bmp", ".webp", ".heic", ".heif", ".jp2", ".jpx", ".j2k"):
-            return "imagem"
-        if ext in (".mp4", ".avi", ".mpeg", ".mpg", ".mov", ".ts", ".mts", ".m2ts"):
-            return "video"
-        if ext == ".pdf":
-            return "pdf"
-        if ext in (".zip", ".xml", ".json"):
-            return "documento"
+        for file_type, extensions in EXTENSIONS_BY_TYPE.items():
+            if ext in extensions:
+                return file_type
         raise EvidenceUploadError(f"Tipo de arquivo nao suportado: {ext or mime_type}")
 
     @staticmethod

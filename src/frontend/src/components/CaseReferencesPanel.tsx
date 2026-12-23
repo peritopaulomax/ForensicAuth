@@ -489,9 +489,9 @@ export default function CaseReferencesPanel({
   }
 
   const acceptMap = {
-    imagem: "image/*",
-    video: "video/*",
-    audio: "audio/*",
+    imagem: "image/*,.heic,.heif,.jp2",
+    video: "video/*,.mkv,.webm,.wmv,.ts,.mts,.m2ts",
+    audio: "audio/*,.flac,.amr,.awb,.wma",
     pdf: ".pdf,application/pdf",
   };
 

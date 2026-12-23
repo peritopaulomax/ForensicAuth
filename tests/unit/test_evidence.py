@@ -203,6 +203,32 @@ class TestEvidenceService:
             )
             assert evidence.file_type == "documento"
 
+    def test_accept_every_format_the_hex_panel_reads(self, db_session):
+        from forensics.binary_map.identify import EXT_BY_FORMAT
+
+        service = EvidenceService(db_session)
+        # SVG fica de fora: o navegador executa script embutido nele.
+        readable = set().union(*EXT_BY_FORMAT.values()) - {".svg"}
+        for ext in sorted(readable):
+            assert service._infer_file_type("application/octet-stream", f"arquivo{ext}")
+
+    @pytest.mark.parametrize(
+        ("filename", "mime", "expected"),
+        [
+            ("animacao.gif", "image/gif", "imagem"),
+            ("audio.flac", "audio/flac", "audio"),
+            ("audio.amr", "", "audio"),
+            ("audio.wma", "audio/x-ms-wma", "audio"),
+            ("video.wmv", "video/x-ms-wmv", "video"),
+            ("video.mkv", "video/x-matroska", "video"),
+            ("video.webm", "video/webm", "video"),
+            ("documento.docx", None, "documento"),
+            ("PLANILHA.XLSX", None, "documento"),
+        ],
+    )
+    def test_new_formats_get_the_right_type(self, db_session, filename, mime, expected):
+        assert EvidenceService(db_session)._infer_file_type(mime, filename) == expected
+
     def test_accept_heic_ts_jp2(self, db_session, sample_case, test_user):
         service = EvidenceService(db_session)
         assert service._infer_file_type("image/heic", "foto.heic") == "imagem"
